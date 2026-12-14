@@ -1,0 +1,551 @@
+/**
+ * True Stock Tracker — Portfolio Valuation, Position Math & Persistence
+ *
+ * Pure, deterministic calculations for:
+ *   • Adding / Subtracting / Setting shares with accurate weighted-average cost basis
+ *   • Market Value, Book Cost, Unrealized Gain/Loss ($ & %), Today's P&L, Portfolio Weight %
+ *   • Earnings-weighted Portfolio P/E (harmonic earnings yield)
+ *   • Sector Allocation breakdown
+ *   • Private URL hash sharing & CSV export
+ */
+
+import type {
+  HoldingValuation,
+  PortfolioHolding,
+  PortfolioSummary,
+  SectorAllocation,
+  SortColumn,
+  SortDirection,
+  StockQuote
+} from './types.js';
+import { CATALOG_BY_SYMBOL } from '../data/stock-catalog.js';
+import { evaluatePeBubble } from './pe-valuation.js';
+import { csvEscape } from './format.js';
+
+export const HOLDINGS_STORAGE_KEY = 'truestock:holdings:v1';
+
+export type PositionActionMode = 'add' | 'subtract' | 'set';
+
+export interface PositionMutationInput {
+  symbol: string;
+  name?: string;
+  shares: number;
+  avgCost: number | null;
+  mode: PositionActionMode;
+  sector?: string;
+  industry?: string;
+  country?: string;
+  exchange?: string;
+  manualPrice?: number;
+}
+
+export interface PositionMutationResult {
+  holdings: PortfolioHolding[];
+  action: 'added' | 'increased' | 'decreased' | 'updated' | 'removed' | 'noop';
+  symbol: string;
+  resultingShares: number;
+}
+
+/**
+ * Applies an Add, Subtract, or Set position adjustment immutably.
+ * - `add`: increases shares & calculates weighted-average cost basis.
+ * - `subtract`: decreases shares (keeping cost basis per share intact); removes holding if <= 0.
+ * - `set`: sets exact shares & avgCost; removes holding if <= 0.
+ */
+export function mutateHoldings(
+  current: readonly PortfolioHolding[],
+  input: PositionMutationInput
+): PositionMutationResult {
+  const symbol = input.symbol.trim().toUpperCase();
+  if (!symbol || !Number.isFinite(input.shares) || input.shares < 0) {
+    return { holdings: [...current], action: 'noop', symbol, resultingShares: 0 };
+  }
+
+  const catalog = CATALOG_BY_SYMBOL.get(symbol);
+  const idx = current.findIndex((h) => h.symbol.toUpperCase() === symbol);
+  const existing = idx >= 0 ? current[idx] : null;
+  const next = current.map((h) => ({ ...h }));
+
+  const cleanCost =
+    input.avgCost !== null && Number.isFinite(input.avgCost) && input.avgCost > 0
+      ? Math.round(input.avgCost * 10000) / 10000
+      : null;
+
+  const cleanShares = Math.round(input.shares * 10000) / 10000;
+
+  if (input.mode === 'subtract') {
+    if (!existing || cleanShares <= 0) {
+      return { holdings: next, action: 'noop', symbol, resultingShares: existing?.shares ?? 0 };
+    }
+    const remaining = Math.round((existing.shares - cleanShares) * 10000) / 10000;
+    if (remaining <= 0.00005) {
+      next.splice(idx, 1);
+      return { holdings: next, action: 'removed', symbol, resultingShares: 0 };
+    }
+    next[idx] = { ...existing, shares: remaining };
+    return { holdings: next, action: 'decreased', symbol, resultingShares: remaining };
+  }
+
+  if (input.mode === 'set') {
+    if (cleanShares <= 0.00005) {
+      if (existing) {
+        next.splice(idx, 1);
+        return { holdings: next, action: 'removed', symbol, resultingShares: 0 };
+      }
+      return { holdings: next, action: 'noop', symbol, resultingShares: 0 };
+    }
+    if (existing) {
+      next[idx] = {
+        ...existing,
+        shares: cleanShares,
+        avgCost: cleanCost,
+        name: input.name || existing.name,
+        sector: input.sector || existing.sector,
+        industry: input.industry || existing.industry,
+        country: input.country || existing.country,
+        exchange: input.exchange || existing.exchange,
+        manualPrice: input.manualPrice ?? existing.manualPrice
+      };
+      return { holdings: next, action: 'updated', symbol, resultingShares: cleanShares };
+    }
+    next.push({
+      symbol,
+      name: input.name || catalog?.name || symbol,
+      shares: cleanShares,
+      avgCost: cleanCost,
+      sector: input.sector || catalog?.sector || 'Other',
+      industry: input.industry || catalog?.industry || 'General',
+      country: input.country || catalog?.country || 'US',
+      exchange: input.exchange || catalog?.exchange,
+      manualPrice: input.manualPrice,
+      addedAt: Date.now()
+    });
+    return { holdings: next, action: 'added', symbol, resultingShares: cleanShares };
+  }
+
+  // mode === 'add'
+  if (cleanShares <= 0.00005) {
+    return { holdings: next, action: 'noop', symbol, resultingShares: existing?.shares ?? 0 };
+  }
+
+  if (existing) {
+    const newTotalShares = Math.round((existing.shares + cleanShares) * 10000) / 10000;
+    let newAvgCost: number | null = existing.avgCost;
+    if (existing.avgCost !== null && cleanCost !== null) {
+      const totalCost = existing.shares * existing.avgCost + cleanShares * cleanCost;
+      newAvgCost = Math.round((totalCost / newTotalShares) * 10000) / 10000;
+    } else if (existing.avgCost === null && cleanCost !== null) {
+      newAvgCost = cleanCost;
+    }
+    next[idx] = {
+      ...existing,
+      shares: newTotalShares,
+      avgCost: newAvgCost,
+      name: input.name || existing.name,
+      sector: input.sector || existing.sector,
+      industry: input.industry || existing.industry,
+      exchange: input.exchange || existing.exchange
+    };
+    return { holdings: next, action: 'increased', symbol, resultingShares: newTotalShares };
+  }
+
+  next.push({
+    symbol,
+    name: input.name || catalog?.name || symbol,
+    shares: cleanShares,
+    avgCost: cleanCost,
+    sector: input.sector || catalog?.sector || 'Other',
+    industry: input.industry || catalog?.industry || 'General',
+    country: input.country || catalog?.country || 'US',
+    exchange: input.exchange || catalog?.exchange,
+    manualPrice: input.manualPrice,
+    addedAt: Date.now()
+  });
+  return { holdings: next, action: 'added', symbol, resultingShares: cleanShares };
+}
+
+export function removeHolding(current: readonly PortfolioHolding[], symbol: string): PortfolioHolding[] {
+  const sym = symbol.trim().toUpperCase();
+  return current.filter((h) => h.symbol.toUpperCase() !== sym);
+}
+
+const SECTOR_PALETTE: Readonly<Record<string, string>> = {
+  'Information Technology': '#2563eb',
+  'Communication Services': '#0891b2',
+  'Consumer Discretionary': '#7c3aed',
+  'Consumer Staples': '#059669',
+  'Health Care': '#0d9488',
+  Financials: '#4f46e5',
+  Industrials: '#d97706',
+  Energy: '#ea580c',
+  Materials: '#b45309',
+  Utilities: '#64748b',
+  'Real Estate': '#db2777',
+  ETF: '#046c4e',
+  Other: '#6b7280'
+};
+
+export function getSectorColor(sector: string): string {
+  return SECTOR_PALETTE[sector] ?? '#64748b';
+}
+
+export function computePortfolioSummary(
+  holdings: readonly PortfolioHolding[],
+  quotes: ReadonlyMap<string, StockQuote>,
+  options: {
+    isDark: boolean;
+    sortBy: SortColumn;
+    sortDir: SortDirection;
+    liveTimestampCutoff?: number;
+  }
+): PortfolioSummary {
+  const { isDark, sortBy, sortDir, liveTimestampCutoff = Date.now() - 5 * 60_000 } = options;
+
+  let totalMarketValue = 0;
+  let totalBookCost = 0;
+  let hasAnyBookCost = false;
+  let totalDayChange = 0;
+  let totalPrevCloseValue = 0;
+  let peWeightedMarketVal = 0;
+  let peWeightedEarnings = 0;
+  let divWeightedIncome = 0;
+  let divWeightedValue = 0;
+
+  const rawRows: HoldingValuation[] = holdings.map((holding) => {
+    const sym = holding.symbol.toUpperCase();
+    const quote = quotes.get(sym) ?? null;
+
+    let price = 0;
+    let priceSource: HoldingValuation['priceSource'] = 'none';
+    if (quote && quote.price > 0) {
+      price = quote.price;
+      priceSource = quote.fetchedAt >= liveTimestampCutoff ? 'live' : 'cached';
+    } else if (holding.manualPrice && holding.manualPrice > 0) {
+      price = holding.manualPrice;
+      priceSource = 'manual';
+    } else if (holding.avgCost && holding.avgCost > 0) {
+      price = holding.avgCost;
+      priceSource = 'manual';
+    }
+
+    const dayChange = quote?.dayChange ?? 0;
+    const dayChangePercent = quote?.dayChangePercent ?? 0;
+    const dayGainLoss = dayChange * holding.shares;
+    const marketValue = price * holding.shares;
+
+    const bookCost = holding.avgCost !== null && holding.avgCost > 0 ? holding.avgCost * holding.shares : null;
+    const unrealizedGainLoss = bookCost !== null && price > 0 ? marketValue - bookCost : null;
+    const unrealizedGainLossPct =
+      bookCost !== null && bookCost > 0 && unrealizedGainLoss !== null
+        ? (unrealizedGainLoss / bookCost) * 100
+        : null;
+
+    const trailingPE = quote?.trailingPE ?? null;
+    const peBubble = evaluatePeBubble(trailingPE, holding.sector, holding.industry, isDark);
+
+    totalMarketValue += marketValue;
+    totalDayChange += dayGainLoss;
+    const prevPrice = quote?.previousClose ?? (price > 0 ? price - dayChange : 0);
+    if (prevPrice > 0) {
+      totalPrevCloseValue += prevPrice * holding.shares;
+    }
+
+    if (bookCost !== null) {
+      hasAnyBookCost = true;
+      totalBookCost += bookCost;
+    }
+
+    // Harmonic earnings yield weighting for accurate portfolio P/E
+    if (trailingPE !== null && trailingPE > 0 && marketValue > 0) {
+      peWeightedMarketVal += marketValue;
+      peWeightedEarnings += marketValue / trailingPE;
+    }
+
+    if (quote?.dividendYield && quote.dividendYield > 0 && marketValue > 0) {
+      divWeightedIncome += marketValue * (quote.dividendYield / 100);
+      divWeightedValue += marketValue;
+    }
+
+    return {
+      holding,
+      quote,
+      price,
+      priceSource,
+      dayChange,
+      dayChangePercent,
+      dayGainLoss,
+      marketValue,
+      bookCost,
+      unrealizedGainLoss,
+      unrealizedGainLossPct,
+      weightPct: 0,
+      trailingPE,
+      peBubble
+    };
+  });
+
+  // Assign portfolio weights & sector allocations
+  const sectorMap = new Map<string, number>();
+  for (const row of rawRows) {
+    row.weightPct = totalMarketValue > 0 ? (row.marketValue / totalMarketValue) * 100 : 0;
+    const sec = row.holding.sector || 'Other';
+    sectorMap.set(sec, (sectorMap.get(sec) ?? 0) + row.marketValue);
+  }
+
+  const sectorAllocations: SectorAllocation[] = Array.from(sectorMap.entries())
+    .map(([sector, marketValue]) => ({
+      sector,
+      marketValue,
+      weightPct: totalMarketValue > 0 ? (marketValue / totalMarketValue) * 100 : 0,
+      color: getSectorColor(sector)
+    }))
+    .sort((a, b) => b.marketValue - a.marketValue);
+
+  // Portfolio unrealized gain/loss only across positions that have a cost basis
+  let costedMarketVal = 0;
+  for (const r of rawRows) {
+    if (r.bookCost !== null) costedMarketVal += r.marketValue;
+  }
+  const totalUnrealizedGainLoss = hasAnyBookCost ? costedMarketVal - totalBookCost : 0;
+  const totalUnrealizedGainLossPct =
+    hasAnyBookCost && totalBookCost > 0 ? (totalUnrealizedGainLoss / totalBookCost) * 100 : 0;
+
+  const totalDayChangePct = totalPrevCloseValue > 0 ? (totalDayChange / totalPrevCloseValue) * 100 : 0;
+
+  const weightedPE =
+    peWeightedEarnings > 0 && peWeightedMarketVal > 0
+      ? peWeightedMarketVal / peWeightedEarnings
+      : null;
+  const weightedPEBubble = evaluatePeBubble(weightedPE, 'ETF', 'Market Index', isDark);
+
+  const weightedDividendYield =
+    divWeightedValue > 0 && totalMarketValue > 0
+      ? (divWeightedIncome / totalMarketValue) * 100
+      : null;
+
+  // Winners & losers (by unrealized % when available, else day %)
+  const rankedByPerf = [...rawRows].filter((r) => r.marketValue > 0);
+  let topWinner: HoldingValuation | null = null;
+  let topLoser: HoldingValuation | null = null;
+  if (rankedByPerf.length > 0) {
+    rankedByPerf.sort((a, b) => {
+      const aVal = a.unrealizedGainLossPct ?? a.dayChangePercent;
+      const bVal = b.unrealizedGainLossPct ?? b.dayChangePercent;
+      return bVal - aVal;
+    });
+    topWinner = rankedByPerf[0];
+    topLoser = rankedByPerf[rankedByPerf.length - 1];
+  }
+
+  // Sort rows according to user selection
+  const dir = sortDir === 'asc' ? 1 : -1;
+  const rows = [...rawRows].sort((a, b) => {
+    switch (sortBy) {
+      case 'symbol':
+        return a.holding.symbol.localeCompare(b.holding.symbol) * dir;
+      case 'pe': {
+        const av = a.trailingPE ?? (sortDir === 'asc' ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
+        const bv = b.trailingPE ?? (sortDir === 'asc' ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY);
+        return (av - bv) * dir;
+      }
+      case 'shares':
+        return (a.holding.shares - b.holding.shares) * dir;
+      case 'price':
+        return (a.price - b.price) * dir;
+      case 'avgCost':
+        return ((a.holding.avgCost ?? -1) - (b.holding.avgCost ?? -1)) * dir;
+      case 'marketValue':
+        return (a.marketValue - b.marketValue) * dir;
+      case 'bookCost':
+        return ((a.bookCost ?? -1) - (b.bookCost ?? -1)) * dir;
+      case 'gainLoss':
+        return ((a.unrealizedGainLoss ?? 0) - (b.unrealizedGainLoss ?? 0)) * dir;
+      case 'gainLossPct':
+        return ((a.unrealizedGainLossPct ?? -9999) - (b.unrealizedGainLossPct ?? -9999)) * dir;
+      case 'weight':
+        return (a.weightPct - b.weightPct) * dir;
+    }
+  });
+
+  return {
+    rows,
+    totalMarketValue,
+    totalBookCost,
+    hasAnyBookCost,
+    totalUnrealizedGainLoss,
+    totalUnrealizedGainLossPct,
+    totalDayChange,
+    totalDayChangePct,
+    weightedPE,
+    weightedPEBubble,
+    weightedDividendYield,
+    holdingCount: holdings.length,
+    sectorAllocations,
+    topWinner,
+    topLoser
+  };
+}
+
+/**
+ * Curated Starter Portfolio — showcases diverse sectors, micro logos, and the full
+ * low (emerald) → average (gray) → high (crimson) industry P/E bubble spectrum.
+ */
+export function createSamplePortfolio(): PortfolioHolding[] {
+  const seeds: Array<[symbol: string, shares: number, avgCost: number, fallbackPrice: number]> = [
+    ['ABBV', 20, 185.25, 192.4],
+    ['GOOGL', 110, 178.5, 191.2],
+    ['AMZN', 70, 198.4, 214.8],
+    ['AAPL', 70, 218.65, 242.5],
+    ['AZN', 40, 74.1, 71.8],
+    ['BHP', 100, 52.8, 56.4],
+    ['COST', 20, 885.4, 962.0],
+    ['BOTZ', 190, 33.4, 31.85],
+    ['OXY', 100, 56.2, 49.4],
+    ['RIO', 150, 61.5, 65.8]
+  ];
+
+  const now = Date.now();
+  return seeds.map(([symbol, shares, avgCost, fallbackPrice], i) => {
+    const cat = CATALOG_BY_SYMBOL.get(symbol);
+    return {
+      symbol,
+      name: cat?.name ?? symbol,
+      shares,
+      avgCost,
+      sector: cat?.sector ?? 'Other',
+      industry: cat?.industry ?? 'General',
+      country: cat?.country ?? 'US',
+      exchange: cat?.exchange,
+      manualPrice: fallbackPrice,
+      addedAt: now - (seeds.length - i) * 1000
+    };
+  });
+}
+
+export function loadHoldingsFromStorage(): PortfolioHolding[] | null {
+  try {
+    const raw = localStorage.getItem(HOLDINGS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return null;
+    return parsed
+      .filter((item) => item && typeof item.symbol === 'string' && typeof item.shares === 'number' && item.shares > 0)
+      .map((item) => {
+        const sym = String(item.symbol).trim().toUpperCase();
+        const cat = CATALOG_BY_SYMBOL.get(sym);
+        return {
+          symbol: sym,
+          name: String(item.name || cat?.name || sym),
+          shares: Number(item.shares),
+          avgCost: typeof item.avgCost === 'number' && Number.isFinite(item.avgCost) && item.avgCost > 0 ? item.avgCost : null,
+          sector: String(item.sector || cat?.sector || 'Other'),
+          industry: String(item.industry || cat?.industry || 'General'),
+          country: String(item.country || cat?.country || 'US'),
+          exchange: item.exchange ? String(item.exchange) : cat?.exchange,
+          manualPrice: typeof item.manualPrice === 'number' && item.manualPrice > 0 ? item.manualPrice : undefined,
+          addedAt: typeof item.addedAt === 'number' ? item.addedAt : Date.now()
+        };
+      });
+  } catch {
+    return null;
+  }
+}
+
+export function saveHoldingsToStorage(holdings: readonly PortfolioHolding[]): void {
+  try {
+    localStorage.setItem(HOLDINGS_STORAGE_KEY, JSON.stringify(holdings));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+/**
+ * Compact private URL hash codec: #p=AAPL:70:218.65,GOOGL:110:178.5
+ */
+export function encodePortfolioHash(holdings: readonly PortfolioHolding[]): string {
+  const parts = holdings.map((h) => {
+    const cost = h.avgCost !== null ? h.avgCost.toString() : '';
+    return `${encodeURIComponent(h.symbol)}:${h.shares}${cost ? `:${cost}` : ''}`;
+  });
+  return `#p=${parts.join(',')}`;
+}
+
+export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
+  const match = hash.match(/[#&?]p=([^&]+)/);
+  if (!match || !match[1]) return null;
+  const entries = match[1].split(',').filter(Boolean);
+  if (entries.length === 0) return null;
+
+  const now = Date.now();
+  const out: PortfolioHolding[] = [];
+  const seen = new Set<string>();
+  for (const entry of entries) {
+    const [rawSym, rawShares, rawCost] = entry.split(':');
+    const symbol = decodeURIComponent(rawSym || '').trim().toUpperCase();
+    const shares = Number(rawShares);
+    const avgCost = rawCost !== undefined && rawCost !== '' ? Number(rawCost) : null;
+    if (!symbol || !Number.isFinite(shares) || shares <= 0 || seen.has(symbol)) continue;
+    seen.add(symbol);
+    const cat = CATALOG_BY_SYMBOL.get(symbol);
+    out.push({
+      symbol,
+      name: cat?.name ?? symbol,
+      shares,
+      avgCost: avgCost !== null && Number.isFinite(avgCost) && avgCost > 0 ? avgCost : null,
+      sector: cat?.sector ?? 'Other',
+      industry: cat?.industry ?? 'General',
+      country: cat?.country ?? 'US',
+      exchange: cat?.exchange,
+      addedAt: now
+    });
+  }
+  return out.length > 0 ? out : null;
+}
+
+export function exportPortfolioCsv(summary: PortfolioSummary): string {
+  const header = [
+    'Symbol',
+    'Company',
+    'Sector',
+    'Industry',
+    'Shares',
+    'Price',
+    'Day Change %',
+    'Avg Cost',
+    'Market Value',
+    'Book Cost',
+    'Unrealized Gain/Loss',
+    'Unrealized Return %',
+    'Portfolio Weight %',
+    'Trailing P/E',
+    'Industry Benchmark P/E',
+    'P/E Relative Valuation'
+  ];
+
+  const lines = [header.map(csvEscape).join(',')];
+  for (const r of summary.rows) {
+    lines.push(
+      [
+        r.holding.symbol,
+        r.holding.name,
+        r.holding.sector,
+        r.holding.industry,
+        r.holding.shares,
+        r.price > 0 ? r.price.toFixed(2) : '',
+        r.quote ? r.dayChangePercent.toFixed(2) : '',
+        r.holding.avgCost !== null ? r.holding.avgCost.toFixed(4) : '',
+        r.marketValue.toFixed(2),
+        r.bookCost !== null ? r.bookCost.toFixed(2) : '',
+        r.unrealizedGainLoss !== null ? r.unrealizedGainLoss.toFixed(2) : '',
+        r.unrealizedGainLossPct !== null ? r.unrealizedGainLossPct.toFixed(2) : '',
+        r.weightPct.toFixed(2),
+        r.trailingPE !== null ? r.trailingPE.toFixed(2) : '',
+        r.peBubble.benchmarkPE.toFixed(1),
+        r.peBubble.tierText
+      ]
+        .map(csvEscape)
+        .join(',')
+    );
+  }
+  return lines.join('\r\n');
+}

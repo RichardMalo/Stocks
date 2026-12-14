@@ -1,0 +1,23 @@
+{
+  "name": "true-stock-tracker",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "True Stock Tracker — an atelier-grade, private equity portfolio tracker",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "update:sp500": "node scripts/generate-sp500.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.2",
+    "vite": "^6.4.5",
+    "vitest": "^4.1.12"
+  }
+}
