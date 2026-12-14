@@ -2,13 +2,13 @@
   "name": "True Stock Tracker",
   "short_name": "TrueStock",
   "description": "An atelier-grade, private stock portfolio tracker with S&P 500+ coverage, live quotes, industry-relative P/E valuation, and interactive charts.",
-  "start_url": "/",
+  "start_url": "./",
   "display": "standalone",
   "background_color": "#090b10",
   "theme_color": "#090b10",
   "icons": [
     {
-      "src": "/favicon.svg",
+      "src": "./favicon.svg",
       "sizes": "any",
       "type": "image/svg+xml"
     }
