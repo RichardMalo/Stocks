@@ -35,10 +35,13 @@ export interface StockCatalogEntry {
   isEtf?: boolean;
 }
 
+export type AssetType = 'Stock' | 'ETF' | 'ADR' | 'Fund';
+
 /** A single stock holding persisted privately in localStorage */
 export interface PortfolioHolding {
   symbol: string;
   name: string;
+  assetType: AssetType;
   shares: number;
   /** Optional average cost per share; null if user tracks value without cost basis */
   avgCost: number | null;
@@ -46,9 +49,10 @@ export interface PortfolioHolding {
   industry: string;
   country: string;
   exchange?: string;
-  /** Optional user-entered fallback price if offline */
+  /** Optional user-entered or last-known fallback price if offline */
   manualPrice?: number;
   addedAt: number;
+  updatedAt?: number;
 }
 
 /** Live or cached market quote returned by Yahoo Finance */

@@ -10,6 +10,7 @@
  */
 
 import type {
+  AssetType,
   HoldingValuation,
   PortfolioHolding,
   PortfolioSummary,
@@ -22,13 +23,28 @@ import { CATALOG_BY_SYMBOL } from '../data/stock-catalog.js';
 import { evaluatePeBubble } from './pe-valuation.js';
 import { csvEscape } from './format.js';
 
-export const HOLDINGS_STORAGE_KEY = 'truestock:holdings:v1';
+export const HOLDINGS_STORAGE_KEY = 'truestock:holdings:v2';
+
+export function inferAssetType(opts: {
+  assetType?: AssetType;
+  isEtf?: boolean;
+  sector?: string;
+  name?: string;
+}): AssetType {
+  if (opts.assetType) return opts.assetType;
+  if (opts.isEtf || opts.sector === 'ETF') return 'ETF';
+  if (opts.name && /\bETF\b/i.test(opts.name)) return 'ETF';
+  if (opts.name && /\bADR\b/i.test(opts.name)) return 'ADR';
+  if (opts.name && /\bFund\b/i.test(opts.name)) return 'Fund';
+  return 'Stock';
+}
 
 export type PositionActionMode = 'add' | 'subtract' | 'set';
 
 export interface PositionMutationInput {
   symbol: string;
   name?: string;
+  assetType?: AssetType;
   shares: number;
   avgCost: number | null;
   mode: PositionActionMode;
@@ -82,9 +98,18 @@ export function mutateHoldings(
       next.splice(idx, 1);
       return { holdings: next, action: 'removed', symbol, resultingShares: 0 };
     }
-    next[idx] = { ...existing, shares: remaining };
+    next[idx] = { ...existing, shares: remaining, updatedAt: Date.now() };
     return { holdings: next, action: 'decreased', symbol, resultingShares: remaining };
   }
+
+  const resolvedName = input.name || existing?.name || catalog?.name || symbol;
+  const resolvedSector = input.sector || existing?.sector || catalog?.sector || 'Other';
+  const resolvedAssetType = inferAssetType({
+    assetType: input.assetType ?? existing?.assetType,
+    isEtf: catalog?.isEtf,
+    sector: resolvedSector,
+    name: resolvedName
+  });
 
   if (input.mode === 'set') {
     if (cleanShares <= 0.00005) {
@@ -99,26 +124,31 @@ export function mutateHoldings(
         ...existing,
         shares: cleanShares,
         avgCost: cleanCost,
-        name: input.name || existing.name,
-        sector: input.sector || existing.sector,
+        name: resolvedName,
+        assetType: resolvedAssetType,
+        sector: resolvedSector,
         industry: input.industry || existing.industry,
         country: input.country || existing.country,
         exchange: input.exchange || existing.exchange,
-        manualPrice: input.manualPrice ?? existing.manualPrice
+        manualPrice: input.manualPrice ?? existing.manualPrice,
+        updatedAt: Date.now()
       };
       return { holdings: next, action: 'updated', symbol, resultingShares: cleanShares };
     }
+    const now = Date.now();
     next.push({
       symbol,
-      name: input.name || catalog?.name || symbol,
+      name: resolvedName,
+      assetType: resolvedAssetType,
       shares: cleanShares,
       avgCost: cleanCost,
-      sector: input.sector || catalog?.sector || 'Other',
+      sector: resolvedSector,
       industry: input.industry || catalog?.industry || 'General',
       country: input.country || catalog?.country || 'US',
       exchange: input.exchange || catalog?.exchange,
       manualPrice: input.manualPrice,
-      addedAt: Date.now()
+      addedAt: now,
+      updatedAt: now
     });
     return { holdings: next, action: 'added', symbol, resultingShares: cleanShares };
   }
@@ -141,25 +171,31 @@ export function mutateHoldings(
       ...existing,
       shares: newTotalShares,
       avgCost: newAvgCost,
-      name: input.name || existing.name,
-      sector: input.sector || existing.sector,
+      name: resolvedName,
+      assetType: resolvedAssetType,
+      sector: resolvedSector,
       industry: input.industry || existing.industry,
-      exchange: input.exchange || existing.exchange
+      exchange: input.exchange || existing.exchange,
+      manualPrice: input.manualPrice ?? existing.manualPrice,
+      updatedAt: Date.now()
     };
     return { holdings: next, action: 'increased', symbol, resultingShares: newTotalShares };
   }
 
+  const now = Date.now();
   next.push({
     symbol,
-    name: input.name || catalog?.name || symbol,
+    name: resolvedName,
+    assetType: resolvedAssetType,
     shares: cleanShares,
     avgCost: cleanCost,
-    sector: input.sector || catalog?.sector || 'Other',
+    sector: resolvedSector,
     industry: input.industry || catalog?.industry || 'General',
     country: input.country || catalog?.country || 'US',
     exchange: input.exchange || catalog?.exchange,
     manualPrice: input.manualPrice,
-    addedAt: Date.now()
+    addedAt: now,
+    updatedAt: now
   });
   return { holdings: next, action: 'added', symbol, resultingShares: cleanShares };
 }
@@ -407,25 +443,34 @@ export function createSamplePortfolio(): PortfolioHolding[] {
   const now = Date.now();
   return seeds.map(([symbol, shares, avgCost, fallbackPrice], i) => {
     const cat = CATALOG_BY_SYMBOL.get(symbol);
+    const name = cat?.name ?? symbol;
+    const sector = cat?.sector ?? 'Other';
     return {
       symbol,
-      name: cat?.name ?? symbol,
+      name,
+      assetType: inferAssetType({ isEtf: cat?.isEtf, sector, name }),
       shares,
       avgCost,
-      sector: cat?.sector ?? 'Other',
+      sector,
       industry: cat?.industry ?? 'General',
       country: cat?.country ?? 'US',
       exchange: cat?.exchange,
       manualPrice: fallbackPrice,
-      addedAt: now - (seeds.length - i) * 1000
+      addedAt: now - (seeds.length - i) * 1000,
+      updatedAt: now
     };
   });
 }
 
-export function loadHoldingsFromStorage(): PortfolioHolding[] | null {
+const VALID_ASSET_TYPES = new Set<AssetType>(['Stock', 'ETF', 'ADR', 'Fund']);
+
+export function serializeHoldings(holdings: readonly PortfolioHolding[]): string {
+  return JSON.stringify(holdings);
+}
+
+export function deserializeHoldings(raw: string | null): PortfolioHolding[] | null {
+  if (!raw) return null;
   try {
-    const raw = localStorage.getItem(HOLDINGS_STORAGE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return null;
     return parsed
@@ -433,17 +478,25 @@ export function loadHoldingsFromStorage(): PortfolioHolding[] | null {
       .map((item) => {
         const sym = String(item.symbol).trim().toUpperCase();
         const cat = CATALOG_BY_SYMBOL.get(sym);
+        const name = String(item.name || cat?.name || sym);
+        const sector = String(item.sector || cat?.sector || 'Other');
+        const rawType = typeof item.assetType === 'string' ? (item.assetType as AssetType) : undefined;
+        const assetType = rawType && VALID_ASSET_TYPES.has(rawType)
+          ? rawType
+          : inferAssetType({ isEtf: cat?.isEtf, sector, name });
         return {
           symbol: sym,
-          name: String(item.name || cat?.name || sym),
+          name,
+          assetType,
           shares: Number(item.shares),
           avgCost: typeof item.avgCost === 'number' && Number.isFinite(item.avgCost) && item.avgCost > 0 ? item.avgCost : null,
-          sector: String(item.sector || cat?.sector || 'Other'),
+          sector,
           industry: String(item.industry || cat?.industry || 'General'),
           country: String(item.country || cat?.country || 'US'),
           exchange: item.exchange ? String(item.exchange) : cat?.exchange,
           manualPrice: typeof item.manualPrice === 'number' && item.manualPrice > 0 ? item.manualPrice : undefined,
-          addedAt: typeof item.addedAt === 'number' ? item.addedAt : Date.now()
+          addedAt: typeof item.addedAt === 'number' ? item.addedAt : Date.now(),
+          updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : undefined
         };
       });
   } catch {
@@ -451,9 +504,17 @@ export function loadHoldingsFromStorage(): PortfolioHolding[] | null {
   }
 }
 
+export function loadHoldingsFromStorage(): PortfolioHolding[] | null {
+  try {
+    return deserializeHoldings(localStorage.getItem(HOLDINGS_STORAGE_KEY));
+  } catch {
+    return null;
+  }
+}
+
 export function saveHoldingsToStorage(holdings: readonly PortfolioHolding[]): void {
   try {
-    localStorage.setItem(HOLDINGS_STORAGE_KEY, JSON.stringify(holdings));
+    localStorage.setItem(HOLDINGS_STORAGE_KEY, serializeHoldings(holdings));
   } catch {
     // ignore quota errors
   }
@@ -487,16 +548,20 @@ export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
     if (!symbol || !Number.isFinite(shares) || shares <= 0 || seen.has(symbol)) continue;
     seen.add(symbol);
     const cat = CATALOG_BY_SYMBOL.get(symbol);
+    const name = cat?.name ?? symbol;
+    const sector = cat?.sector ?? 'Other';
     out.push({
       symbol,
-      name: cat?.name ?? symbol,
+      name,
+      assetType: inferAssetType({ isEtf: cat?.isEtf, sector, name }),
       shares,
       avgCost: avgCost !== null && Number.isFinite(avgCost) && avgCost > 0 ? avgCost : null,
-      sector: cat?.sector ?? 'Other',
+      sector,
       industry: cat?.industry ?? 'General',
       country: cat?.country ?? 'US',
       exchange: cat?.exchange,
-      addedAt: now
+      addedAt: now,
+      updatedAt: now
     });
   }
   return out.length > 0 ? out : null;
@@ -506,6 +571,7 @@ export function exportPortfolioCsv(summary: PortfolioSummary): string {
   const header = [
     'Symbol',
     'Company',
+    'Type',
     'Sector',
     'Industry',
     'Shares',
@@ -528,6 +594,7 @@ export function exportPortfolioCsv(summary: PortfolioSummary): string {
       [
         r.holding.symbol,
         r.holding.name,
+        r.holding.assetType,
         r.holding.sector,
         r.holding.industry,
         r.holding.shares,

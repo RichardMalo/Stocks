@@ -2,9 +2,11 @@ import { describe, expect, it } from 'vitest';
 import {
   computePortfolioSummary,
   decodePortfolioHash,
+  deserializeHoldings,
   encodePortfolioHash,
   exportPortfolioCsv,
-  mutateHoldings
+  mutateHoldings,
+  serializeHoldings
 } from '../src/core/portfolio.js';
 import type { PortfolioHolding, StockQuote } from '../src/core/types.js';
 
@@ -69,6 +71,7 @@ describe('Portfolio Position Math & Valuation', () => {
       {
         symbol: 'GOOGL',
         name: 'Alphabet Inc.',
+        assetType: 'Stock',
         shares: 50,
         avgCost: 180,
         sector: 'Communication Services',
@@ -103,6 +106,7 @@ describe('Portfolio Position Math & Valuation', () => {
       {
         symbol: 'AAPL',
         name: 'Apple Inc.',
+        assetType: 'Stock',
         shares: 10,
         avgCost: 200,
         sector: 'Information Technology',
@@ -113,6 +117,7 @@ describe('Portfolio Position Math & Valuation', () => {
       {
         symbol: 'OXY',
         name: 'Occidental Petroleum',
+        assetType: 'Stock',
         shares: 40,
         avgCost: 60,
         sector: 'Energy',
@@ -155,5 +160,49 @@ describe('Portfolio Position Math & Valuation', () => {
     expect(decoded![0].symbol).toBe('COST');
     expect(decoded![0].shares).toBe(12.5);
     expect(decoded![0].avgCost).toBe(901.25);
+  });
+
+  it('persists stock symbol, name, asset type, quantity, and cost basis cleanly client-side', () => {
+    let holdings: PortfolioHolding[] = [];
+    holdings = mutateHoldings(holdings, {
+      symbol: 'VOO',
+      name: 'Vanguard S&P 500 ETF',
+      assetType: 'ETF',
+      shares: 14.25,
+      avgCost: 512.4,
+      mode: 'add',
+      sector: 'ETF',
+      industry: 'Broad Market Index ETF',
+      country: 'US',
+      exchange: 'NYSE Arca'
+    }).holdings;
+    holdings = mutateHoldings(holdings, {
+      symbol: 'AZN',
+      name: 'AstraZeneca PLC ADR',
+      shares: 40,
+      avgCost: 74.1,
+      mode: 'add'
+    }).holdings;
+
+    const raw = serializeHoldings(holdings);
+    const restored = deserializeHoldings(raw);
+    expect(restored).not.toBeNull();
+    expect(restored).toHaveLength(2);
+    expect(restored![0]).toMatchObject({
+      symbol: 'VOO',
+      name: 'Vanguard S&P 500 ETF',
+      assetType: 'ETF',
+      shares: 14.25,
+      avgCost: 512.4,
+      exchange: 'NYSE Arca'
+    });
+    expect(restored![1]).toMatchObject({
+      symbol: 'AZN',
+      name: 'AstraZeneca PLC ADR',
+      assetType: 'ADR',
+      shares: 40,
+      avgCost: 74.1
+    });
+    expect(deserializeHoldings(null)).toBeNull();
   });
 });

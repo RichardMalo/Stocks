@@ -18,11 +18,13 @@ import type {
   ThemeLevel
 } from './core/types.js';
 import {
+  HOLDINGS_STORAGE_KEY,
   computePortfolioSummary,
   createSamplePortfolio,
   decodePortfolioHash,
   encodePortfolioHash,
   exportPortfolioCsv,
+  inferAssetType,
   loadHoldingsFromStorage,
   mutateHoldings,
   removeHolding,
@@ -75,6 +77,40 @@ const TONE_NAMES: Record<ThemeLevel, string> = {
 
 const AUTO_REFRESH_SECONDS = 30;
 const AUTO_REFRESH_STORAGE_KEY = 'truestock:autoRefresh';
+const PREFS_STORAGE_KEY = 'truestock:prefs:v1';
+
+interface SavedUiPrefs {
+  sortBy?: SortColumn;
+  sortDir?: SortDirection;
+  expandedRange?: ChartRange;
+  expandedChartStyle?: ChartStyle;
+  costEntryMode?: 'perShare' | 'total';
+}
+
+function loadUiPrefs(): SavedUiPrefs {
+  try {
+    const raw = localStorage.getItem(PREFS_STORAGE_KEY);
+    if (!raw) return {};
+    return JSON.parse(raw) as SavedUiPrefs;
+  } catch {
+    return {};
+  }
+}
+
+function saveUiPrefs(): void {
+  try {
+    const prefs: SavedUiPrefs = {
+      sortBy: state.sortBy,
+      sortDir: state.sortDir,
+      expandedRange: state.expandedRange,
+      expandedChartStyle: state.expandedChartStyle,
+      costEntryMode: state.costEntryMode
+    };
+    localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface AppState {
   screen: ScreenMode;
@@ -543,7 +579,7 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
     }
     saveCachedQuotes(state.quotes);
 
-    // Enrich holdings with better exchange/name if missing
+    // Enrich holdings with better exchange/name/last-known price and persist client-side
     let mutated = false;
     for (const h of state.holdings) {
       const q = state.quotes.get(h.symbol.toUpperCase());
@@ -554,6 +590,10 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
         }
         if (h.name === h.symbol && q.name && q.name !== h.symbol) {
           h.name = q.name;
+          mutated = true;
+        }
+        if (q.price > 0 && h.manualPrice !== q.price) {
+          h.manualPrice = q.price;
           mutated = true;
         }
       }
@@ -789,6 +829,7 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
               <span class="ticker-line">
                 <span class="country-flag" aria-hidden="true">${countryFlag(row.holding.country)}</span>
                 <span class="ticker-sym">${escapeHtml(sym)}</span>
+                ${row.holding.assetType !== 'Stock' ? `<span class="asset-type-pill">${escapeHtml(row.holding.assetType)}</span>` : ''}
               </span>
               <span class="company-sub" title="${escapeHtml(row.holding.name)}">${escapeHtml(row.holding.name)}</span>
             </div>
@@ -1650,6 +1691,15 @@ function renderAll(flashPriceTicks = false): void {
   }
 }
 
+function syncCostModeLabels(): void {
+  const isTotal = state.costEntryMode === 'total';
+  $('label-cost').innerHTML = isTotal
+    ? 'Total amount invested <span class="opt-tag">(optional)</span>'
+    : 'Average cost per share <span class="opt-tag">(optional)</span>';
+  $('btn-cost-mode-toggle').textContent = isTotal ? 'Enter per-share' : 'Enter total $';
+  $<HTMLInputElement>('in-cost').placeholder = isTotal ? 'e.g. 5,000.00' : 'e.g. 220.50 (or leave blank)';
+}
+
 /* =========================================================================
    Event Binding
    ========================================================================= */
@@ -1717,6 +1767,7 @@ function bindEvents(): void {
         state.sortBy = col;
         state.sortDir = col === 'symbol' ? 'asc' : 'desc';
       }
+      saveUiPrefs();
       renderPortfolioScreen();
     });
   });
@@ -1727,13 +1778,16 @@ function bindEvents(): void {
 
     const rangeBtn = target.closest<HTMLButtonElement>('[data-chart-range]');
     if (rangeBtn && state.expandedSymbol) {
-      void loadExpandedChart(state.expandedSymbol, rangeBtn.dataset.chartRange as ChartRange);
+      state.expandedRange = rangeBtn.dataset.chartRange as ChartRange;
+      saveUiPrefs();
+      void loadExpandedChart(state.expandedSymbol, state.expandedRange);
       return;
     }
 
     const styleBtn = target.closest<HTMLButtonElement>('[data-chart-style]');
     if (styleBtn && state.expandedSymbol) {
       state.expandedChartStyle = styleBtn.dataset.chartStyle as ChartStyle;
+      saveUiPrefs();
       renderPortfolioScreen();
       return;
     }
@@ -1951,12 +2005,8 @@ function bindEvents(): void {
   // Cost Basis Mode Toggle (Per Share vs Total Book Cost) & Use Live Price
   $('btn-cost-mode-toggle').addEventListener('click', () => {
     state.costEntryMode = state.costEntryMode === 'perShare' ? 'total' : 'perShare';
-    const isTotal = state.costEntryMode === 'total';
-    $('label-cost').innerHTML = isTotal
-      ? 'Total amount invested <span class="opt-tag">(optional)</span>'
-      : 'Average cost per share <span class="opt-tag">(optional)</span>';
-    $('btn-cost-mode-toggle').textContent = isTotal ? 'Enter per-share' : 'Enter total $';
-    $<HTMLInputElement>('in-cost').placeholder = isTotal ? 'e.g. 5,000.00' : 'e.g. 220.50 (or leave blank)';
+    syncCostModeLabels();
+    saveUiPrefs();
     renderComposerPreview();
   });
 
@@ -1972,8 +2022,8 @@ function bindEvents(): void {
       $<HTMLInputElement>('in-cost').value = (q.price * shares).toFixed(2);
     } else {
       state.costEntryMode = 'perShare';
-      $('label-cost').innerHTML = 'Average cost per share <span class="opt-tag">(optional)</span>';
-      $('btn-cost-mode-toggle').textContent = 'Enter total $';
+      syncCostModeLabels();
+      saveUiPrefs();
       $<HTMLInputElement>('in-cost').value = q.price.toFixed(2);
     }
     renderComposerPreview();
@@ -1995,6 +2045,7 @@ function bindEvents(): void {
     const res = mutateHoldings(state.holdings, {
       symbol: sel.symbol,
       name: sel.name,
+      assetType: inferAssetType({ isEtf: sel.isEtf, sector: sel.sector, name: sel.name }),
       shares: cleanShares,
       avgCost: avgCostVal,
       mode: state.composerMode,
@@ -2102,18 +2153,24 @@ function init(): void {
   bindLogoErrorFallback();
   setupHeaderControls();
 
-  // Restore auto-refresh preference
+  // Restore user preferences (auto-refresh, sort order, chart style/range, cost entry mode)
   try {
     const savedAuto = localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
     if (savedAuto === '0') state.autoRefresh = false;
   } catch {
     // ignore
   }
+  const prefs = loadUiPrefs();
+  if (prefs.sortBy) state.sortBy = prefs.sortBy;
+  if (prefs.sortDir) state.sortDir = prefs.sortDir;
+  if (prefs.expandedRange) state.expandedRange = prefs.expandedRange;
+  if (prefs.expandedChartStyle) state.expandedChartStyle = prefs.expandedChartStyle;
+  if (prefs.costEntryMode) state.costEntryMode = prefs.costEntryMode;
 
   // Load cached quotes immediately for zero-latency first paint
   state.quotes = loadCachedQuotes();
 
-  // Priority: URL shared portfolio hash -> LocalStorage -> Curated Sample Portfolio
+  // Priority: URL shared portfolio hash -> LocalStorage -> Empty Portfolio on first launch
   const fromHash = decodePortfolioHash(window.location.hash);
   if (fromHash && fromHash.length > 0) {
     state.holdings = fromHash;
@@ -2121,22 +2178,32 @@ function init(): void {
     showToast(`Loaded shared portfolio (${fromHash.length} holdings).`);
   } else {
     const stored = loadHoldingsFromStorage();
-    if (stored !== null) {
-      state.holdings = stored;
-    } else {
-      state.holdings = createSamplePortfolio();
-      saveHoldingsToStorage(state.holdings);
-    }
+    state.holdings = stored !== null ? stored : [];
   }
 
+  // Keep open tabs synchronized if user edits portfolio in another tab on the same device
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === HOLDINGS_STORAGE_KEY) {
+      const updated = loadHoldingsFromStorage();
+      if (updated !== null) {
+        state.holdings = updated;
+        renderAll();
+        void refreshPortfolioQuotes(false);
+      }
+    }
+  });
+
   setComposerMode('add');
+  syncCostModeLabels();
   bindEvents();
   updateFeedStatusUI();
   renderAll();
   startAutoRefreshClock();
 
-  // Immediately fetch live prices on launch
-  void refreshPortfolioQuotes(false);
+  // Immediately fetch live prices on launch if portfolio has holdings
+  if (state.holdings.length > 0) {
+    void refreshPortfolioQuotes(false);
+  }
 }
 
 init();
