@@ -1,7 +1,7 @@
 /**
- * True Stock Tracker — Instant Pre-Fill Autocomplete Search Engine
- * Searches all 503+ S&P 500 constituents + 88 ETFs/ADRs locally in <1ms,
- * and seamlessly merges live Yahoo Finance search hits for global coverage.
+ * True Stock Tracker — North American Instant Pre-Fill Autocomplete Search Engine
+ * Searches all 810+ built-in US (S&P 500) & Canadian (S&P/TSX 60, TSX Composite, Dual-Listed NYSE/NASDAQ,
+ * and US/CA ETFs) listings in <1ms, and seamlessly merges live Yahoo Finance search hits for global coverage.
  */
 
 import type { SearchSuggestion } from './types.js';
@@ -13,21 +13,39 @@ interface ScoredEntry {
 }
 
 /**
- * Instant local search across the 590+ built-in S&P 500, ADR & ETF catalog.
+ * Instant local search across the 810+ built-in North American (US + Canada) & ADR catalog.
+ * Preserves exchange suffixes (e.g. `T.TO`, `RY.TO`, `VFV.TO`) while also normalizing US class-share dots (`BRK.B` -> `BRK-B`).
  */
 export function searchLocalCatalog(
   rawQuery: string,
   heldSymbols: ReadonlySet<string>,
-  limit = 12
+  limit = 14
 ): SearchSuggestion[] {
   const q = rawQuery.trim();
   const qUpper = q.toUpperCase();
-  const qNorm = qUpper.replace(/\./g, '-');
+  // Only normalize class-share dots (e.g. BRK.B -> BRK-B) when NOT typing a Canadian/international exchange suffix (.TO, .V, .NE, .L)
+  const hasExchangeDot = /\.(TO|V|NE|L|AX)$/i.test(qUpper) || qUpper.endsWith('.T');
+  const qNorm = hasExchangeDot ? qUpper : qUpper.replace(/\./g, '-');
   const qLower = q.toLowerCase();
 
-  // When query is empty, show curated popular blue-chips & ETFs for instant discovery
+  // When query is empty, show curated North American favorites (US + Canadian leaders)
   if (!q) {
-    const popular = ['AAPL', 'MSFT', 'NVDA', 'GOOGL', 'AMZN', 'META', 'TSLA', 'BRK-B', 'COST', 'JPM', 'VOO', 'QQQ'];
+    const popular = [
+      'AAPL',
+      'MSFT',
+      'NVDA',
+      'GOOGL',
+      'AMZN',
+      'RY.TO',
+      'TD.TO',
+      'SHOP.TO',
+      'T.TO',
+      'TU',
+      'ENB.TO',
+      'VFV.TO',
+      'XEQT.TO',
+      'VOO'
+    ];
     const bySym = new Map(STOCK_CATALOG.map((c) => [c.symbol, c]));
     return popular
       .map((sym) => bySym.get(sym))
@@ -44,35 +62,52 @@ export function searchLocalCatalog(
 
   for (const item of STOCK_CATALOG) {
     const sym = item.symbol;
+    const symNoSuffix = sym.replace(/\.(TO|V|NE)$/, '');
     const symDot = sym.replace(/-/g, '.');
+    const dual = item.dualSymbol || '';
     const nameLower = item.name.toLowerCase();
     const sectorLower = item.sector.toLowerCase();
     const industryLower = item.industry.toLowerCase();
+    const exchLower = (item.exchange || '').toLowerCase();
 
     let score = 0;
 
     if (sym === qUpper || sym === qNorm || symDot === qUpper) {
-      score = 1200;
+      score = 1300;
+    } else if (dual && (dual === qUpper || dual === qNorm)) {
+      // Typing "TU" also surfaces "T.TO" right beside it, and typing "T.TO" surfaces "TU"!
+      score = 1120;
+    } else if (symNoSuffix === qUpper && item.isTsx) {
+      // Typing "RY" or "ENB" or "VFV" surfaces both RY (NYSE) and RY.TO (TSX) at the top
+      score = 1080;
     } else if (sym.startsWith(qUpper) || sym.startsWith(qNorm) || symDot.startsWith(qUpper)) {
-      score = 900 - sym.length * 4;
+      score = 920 - sym.length * 4;
     } else if (nameLower.startsWith(qLower)) {
-      score = 720;
+      score = 740;
     } else if (
       nameLower.includes(` ${qLower}`) ||
       nameLower.includes(`-${qLower}`) ||
-      nameLower.includes(`.${qLower}`)
+      nameLower.includes(`(${qLower}`)
     ) {
-      score = 540;
+      score = 560;
     } else if (sym.includes(qUpper) || sym.includes(qNorm)) {
       score = 420;
     } else if (nameLower.includes(qLower)) {
       score = 320;
+    } else if (
+      (qLower === 'tsx' || qLower === 'canada' || qLower === 'canadian' || qLower === 'cad') &&
+      (item.country === 'CA' || item.isTsx)
+    ) {
+      score = item.isTsx ? 280 : 240;
+    } else if (exchLower && exchLower === qLower) {
+      score = 220;
     } else if (industryLower.includes(qLower) || sectorLower.includes(qLower)) {
       score = 160;
     }
 
     if (score > 0) {
-      if (item.isSp500) score += 25;
+      if (item.isSp500) score += 20;
+      if (item.isTsx) score += 16;
       if (heldSymbols.has(sym)) score += 10;
       scored.push({
         score,
@@ -95,7 +130,7 @@ export function searchLocalCatalog(
 export function mergeSearchSuggestions(
   local: readonly SearchSuggestion[],
   remote: readonly SearchSuggestion[],
-  limit = 14
+  limit = 16
 ): SearchSuggestion[] {
   const seen = new Set<string>();
   const merged: SearchSuggestion[] = [];
@@ -117,8 +152,7 @@ export function mergeSearchSuggestions(
 }
 
 /**
- * Returns the inline ghost pre-fill suffix (e.g. typing "AAP" suggests "L — Apple Inc.")
- * for crisp terminal/atelier pre-fill assistance.
+ * Returns the inline ghost pre-fill hint (e.g. typing "T.T" suggests "T.TO — TELUS Corp. (TSX · CAD)")
  */
 export function getInlinePrefillHint(
   query: string,
@@ -126,9 +160,8 @@ export function getInlinePrefillHint(
 ): string {
   const q = query.trim();
   if (!q || !topSuggestion) return '';
-  const sym = topSuggestion.symbol;
-  if (sym.startsWith(q.toUpperCase()) && sym.length >= q.length) {
-    return `${sym} — ${topSuggestion.name}`;
-  }
-  return `${sym} — ${topSuggestion.name}`;
+  const tag = topSuggestion.exchange
+    ? ` (${topSuggestion.exchange}${topSuggestion.currency ? ` · ${topSuggestion.currency}` : ''})`
+    : '';
+  return `${topSuggestion.symbol} — ${topSuggestion.name}${tag}`;
 }

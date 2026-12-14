@@ -332,13 +332,19 @@
           <div class="card hero">
             <div class="hero-top">
               <div class="hero-label">MARKET VALUE OF INVESTMENTS</div>
-              <button type="button" class="hero-cta-pill" id="btn-hero-manage">
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                  <line x1="12" y1="5" x2="12" y2="19" />
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                </svg>
-                <span>Add / Subtract</span>
-              </button>
+              <div class="hero-top-actions">
+                <div class="hero-currency-switch" role="radiogroup" aria-label="Portfolio total display currency">
+                  <button type="button" class="hero-cur-btn active" data-display-cur="USD" role="radio" aria-checked="true">USD</button>
+                  <button type="button" class="hero-cur-btn" data-display-cur="CAD" role="radio" aria-checked="false">CAD</button>
+                </div>
+                <button type="button" class="hero-cta-pill" id="btn-hero-manage">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <line x1="12" y1="5" x2="12" y2="19" />
+                    <line x1="5" y1="12" x2="19" y2="12" />
+                  </svg>
+                  <span>Add / Subtract</span>
+                </button>
+              </div>
             </div>
 
             <div class="hero-amount">
@@ -346,11 +352,12 @@
               <span class="hero-freq" id="out-currency-tag">USD</span>
             </div>
 
-            <div class="hero-sub" id="out-hero-sub">Add stocks from the S&amp;P 500 or any global exchange to track live value.</div>
+            <div class="hero-sub" id="out-hero-sub">Add stocks from the S&amp;P 500, TSX (Canada), or any North American exchange to track live value.</div>
 
             <div class="hero-meta-bar" id="hero-meta-bar">
               <span class="hero-pill" id="out-day-pill">Today $0.00 (0.00%)</span>
               <span class="hero-pill hero-pill-subtle" id="out-holdings-pill">0 Holdings</span>
+              <span class="hero-pill hero-pill-subtle" id="out-fx-pill" hidden>FX 1 USD = 1.40 CAD</span>
             </div>
             <div class="hero-print-meta" id="out-print-meta"></div>
           </div>
@@ -481,7 +488,7 @@
             </div>
             <h2 class="empty-title">Your Portfolio Atelier is Ready</h2>
             <p class="empty-desc">
-              Start by adding any of the 503+ S&amp;P 500 stocks, ETFs, or global tickers. Every stock name, asset type, share count, and average cost you enter is automatically remembered privately on this device.
+              Start by adding any US (S&amp;P 500, NASDAQ, NYSE) or Canadian (S&amp;P/TSX 60, .TO, dual-listed) stock or ETF. Every stock name, asset type, share count, and average cost you enter is automatically remembered privately on this device.
             </p>
             <div class="empty-actions">
               <button type="button" class="btn-primary" id="btn-empty-add">+ Add Your First Stock</button>
@@ -520,7 +527,7 @@
                   <input
                     id="in-stock-search"
                     type="text"
-                    placeholder="Type ticker or name (e.g. AAPL, Alphabet, Costco, VOO)…"
+                    placeholder="Type US or Canadian ticker/name (e.g. AAPL, TU, T.TO, Telus, RY.TO, VFV.TO)…"
                     autocomplete="off"
                     spellcheck="false"
                     role="combobox"
@@ -538,16 +545,18 @@
                 <div class="autocomplete-dropdown" id="autocomplete-list" role="listbox" aria-label="Matching stocks" hidden></div>
               </div>
 
-              <div class="quick-pills" role="group" aria-label="Popular S&amp;P 500 quick picks">
-                <span class="quick-pill-label">Quick pick</span>
+              <div class="quick-pills" role="group" aria-label="Popular North American quick picks">
+                <span class="quick-pill-label">US &amp; CA</span>
                 <button type="button" class="micro-pill" data-quick-sym="AAPL">AAPL</button>
-                <button type="button" class="micro-pill" data-quick-sym="MSFT">MSFT</button>
                 <button type="button" class="micro-pill" data-quick-sym="NVDA">NVDA</button>
                 <button type="button" class="micro-pill" data-quick-sym="GOOGL">GOOGL</button>
-                <button type="button" class="micro-pill" data-quick-sym="AMZN">AMZN</button>
-                <button type="button" class="micro-pill" data-quick-sym="COST">COST</button>
-                <button type="button" class="micro-pill" data-quick-sym="BRK-B">BRK-B</button>
                 <button type="button" class="micro-pill" data-quick-sym="VOO">VOO</button>
+                <button type="button" class="micro-pill" data-quick-sym="RY.TO">RY.TO</button>
+                <button type="button" class="micro-pill" data-quick-sym="T.TO">T.TO</button>
+                <button type="button" class="micro-pill" data-quick-sym="TU">TU</button>
+                <button type="button" class="micro-pill" data-quick-sym="SHOP.TO">SHOP.TO</button>
+                <button type="button" class="micro-pill" data-quick-sym="VFV.TO">VFV.TO</button>
+                <button type="button" class="micro-pill" data-quick-sym="XEQT.TO">XEQT.TO</button>
               </div>
             </div>
 

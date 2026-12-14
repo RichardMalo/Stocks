@@ -11,6 +11,7 @@
 
 import type {
   AssetType,
+  DisplayCurrency,
   HoldingValuation,
   PortfolioHolding,
   PortfolioSummary,
@@ -24,6 +25,31 @@ import { evaluatePeBubble } from './pe-valuation.js';
 import { csvEscape } from './format.js';
 
 export const HOLDINGS_STORAGE_KEY = 'truestock:holdings:v2';
+
+export function inferCurrency(symbol: string, explicit?: string): string {
+  if (explicit && explicit.length === 3) return explicit.toUpperCase();
+  const sym = symbol.trim().toUpperCase();
+  const cat = CATALOG_BY_SYMBOL.get(sym);
+  if (cat?.currency) return cat.currency;
+  if (sym.endsWith('.TO') || sym.endsWith('.V') || sym.endsWith('.NE')) return 'CAD';
+  if (sym.endsWith('.L')) return 'GBP';
+  if (sym.endsWith('.AX')) return 'AUD';
+  return 'USD';
+}
+
+export function getFxMultiplier(
+  fromCurrency: string,
+  toCurrency: DisplayCurrency,
+  usdToCadRate: number
+): number {
+  const from = (fromCurrency || 'USD').toUpperCase();
+  const to = toCurrency.toUpperCase();
+  if (from === to) return 1;
+  const safeRate = Number.isFinite(usdToCadRate) && usdToCadRate > 0.5 ? usdToCadRate : 1.4;
+  if (from === 'USD' && to === 'CAD') return safeRate;
+  if (from === 'CAD' && to === 'USD') return 1 / safeRate;
+  return 1;
+}
 
 export function inferAssetType(opts: {
   assetType?: AssetType;
@@ -45,6 +71,7 @@ export interface PositionMutationInput {
   symbol: string;
   name?: string;
   assetType?: AssetType;
+  currency?: string;
   shares: number;
   avgCost: number | null;
   mode: PositionActionMode;
@@ -104,6 +131,7 @@ export function mutateHoldings(
 
   const resolvedName = input.name || existing?.name || catalog?.name || symbol;
   const resolvedSector = input.sector || existing?.sector || catalog?.sector || 'Other';
+  const resolvedCurrency = inferCurrency(symbol, input.currency || existing?.currency);
   const resolvedAssetType = inferAssetType({
     assetType: input.assetType ?? existing?.assetType,
     isEtf: catalog?.isEtf,
@@ -126,6 +154,7 @@ export function mutateHoldings(
         avgCost: cleanCost,
         name: resolvedName,
         assetType: resolvedAssetType,
+        currency: resolvedCurrency,
         sector: resolvedSector,
         industry: input.industry || existing.industry,
         country: input.country || existing.country,
@@ -140,6 +169,7 @@ export function mutateHoldings(
       symbol,
       name: resolvedName,
       assetType: resolvedAssetType,
+      currency: resolvedCurrency,
       shares: cleanShares,
       avgCost: cleanCost,
       sector: resolvedSector,
@@ -173,6 +203,7 @@ export function mutateHoldings(
       avgCost: newAvgCost,
       name: resolvedName,
       assetType: resolvedAssetType,
+      currency: resolvedCurrency,
       sector: resolvedSector,
       industry: input.industry || existing.industry,
       exchange: input.exchange || existing.exchange,
@@ -187,6 +218,7 @@ export function mutateHoldings(
     symbol,
     name: resolvedName,
     assetType: resolvedAssetType,
+    currency: resolvedCurrency,
     shares: cleanShares,
     avgCost: cleanCost,
     sector: resolvedSector,
@@ -232,10 +264,19 @@ export function computePortfolioSummary(
     isDark: boolean;
     sortBy: SortColumn;
     sortDir: SortDirection;
+    displayCurrency?: DisplayCurrency;
+    usdToCadRate?: number;
     liveTimestampCutoff?: number;
   }
 ): PortfolioSummary {
-  const { isDark, sortBy, sortDir, liveTimestampCutoff = Date.now() - 5 * 60_000 } = options;
+  const {
+    isDark,
+    sortBy,
+    sortDir,
+    displayCurrency = 'USD',
+    usdToCadRate = 1.4,
+    liveTimestampCutoff = Date.now() - 5 * 60_000
+  } = options;
 
   let totalMarketValue = 0;
   let totalBookCost = 0;
@@ -246,10 +287,14 @@ export function computePortfolioSummary(
   let peWeightedEarnings = 0;
   let divWeightedIncome = 0;
   let divWeightedValue = 0;
+  const seenCurrencies = new Set<string>();
 
   const rawRows: HoldingValuation[] = holdings.map((holding) => {
     const sym = holding.symbol.toUpperCase();
     const quote = quotes.get(sym) ?? null;
+    const nativeCurrency = inferCurrency(sym, quote?.currency || holding.currency);
+    seenCurrencies.add(nativeCurrency);
+    const fxRateToDisplay = getFxMultiplier(nativeCurrency, displayCurrency, usdToCadRate);
 
     let price = 0;
     let priceSource: HoldingValuation['priceSource'] = 'none';
@@ -267,10 +312,15 @@ export function computePortfolioSummary(
     const dayChange = quote?.dayChange ?? 0;
     const dayChangePercent = quote?.dayChangePercent ?? 0;
     const dayGainLoss = dayChange * holding.shares;
+    const dayGainLossDisplay = dayGainLoss * fxRateToDisplay;
     const marketValue = price * holding.shares;
+    const marketValueDisplay = marketValue * fxRateToDisplay;
 
     const bookCost = holding.avgCost !== null && holding.avgCost > 0 ? holding.avgCost * holding.shares : null;
+    const bookCostDisplay = bookCost !== null ? bookCost * fxRateToDisplay : null;
     const unrealizedGainLoss = bookCost !== null && price > 0 ? marketValue - bookCost : null;
+    const unrealizedGainLossDisplay =
+      unrealizedGainLoss !== null ? unrealizedGainLoss * fxRateToDisplay : null;
     const unrealizedGainLossPct =
       bookCost !== null && bookCost > 0 && unrealizedGainLoss !== null
         ? (unrealizedGainLoss / bookCost) * 100
@@ -279,40 +329,46 @@ export function computePortfolioSummary(
     const trailingPE = quote?.trailingPE ?? null;
     const peBubble = evaluatePeBubble(trailingPE, holding.sector, holding.industry, isDark);
 
-    totalMarketValue += marketValue;
-    totalDayChange += dayGainLoss;
+    totalMarketValue += marketValueDisplay;
+    totalDayChange += dayGainLossDisplay;
     const prevPrice = quote?.previousClose ?? (price > 0 ? price - dayChange : 0);
     if (prevPrice > 0) {
-      totalPrevCloseValue += prevPrice * holding.shares;
+      totalPrevCloseValue += prevPrice * holding.shares * fxRateToDisplay;
     }
 
-    if (bookCost !== null) {
+    if (bookCostDisplay !== null) {
       hasAnyBookCost = true;
-      totalBookCost += bookCost;
+      totalBookCost += bookCostDisplay;
     }
 
-    // Harmonic earnings yield weighting for accurate portfolio P/E
-    if (trailingPE !== null && trailingPE > 0 && marketValue > 0) {
-      peWeightedMarketVal += marketValue;
-      peWeightedEarnings += marketValue / trailingPE;
+    // Harmonic earnings yield weighting for accurate portfolio P/E (in common display currency)
+    if (trailingPE !== null && trailingPE > 0 && marketValueDisplay > 0) {
+      peWeightedMarketVal += marketValueDisplay;
+      peWeightedEarnings += marketValueDisplay / trailingPE;
     }
 
-    if (quote?.dividendYield && quote.dividendYield > 0 && marketValue > 0) {
-      divWeightedIncome += marketValue * (quote.dividendYield / 100);
-      divWeightedValue += marketValue;
+    if (quote?.dividendYield && quote.dividendYield > 0 && marketValueDisplay > 0) {
+      divWeightedIncome += marketValueDisplay * (quote.dividendYield / 100);
+      divWeightedValue += marketValueDisplay;
     }
 
     return {
       holding,
       quote,
+      nativeCurrency,
+      fxRateToDisplay,
       price,
       priceSource,
       dayChange,
       dayChangePercent,
       dayGainLoss,
+      dayGainLossDisplay,
       marketValue,
+      marketValueDisplay,
       bookCost,
+      bookCostDisplay,
       unrealizedGainLoss,
+      unrealizedGainLossDisplay,
       unrealizedGainLossPct,
       weightPct: 0,
       trailingPE,
@@ -320,12 +376,12 @@ export function computePortfolioSummary(
     };
   });
 
-  // Assign portfolio weights & sector allocations
+  // Assign portfolio weights & sector allocations in common display currency
   const sectorMap = new Map<string, number>();
   for (const row of rawRows) {
-    row.weightPct = totalMarketValue > 0 ? (row.marketValue / totalMarketValue) * 100 : 0;
+    row.weightPct = totalMarketValue > 0 ? (row.marketValueDisplay / totalMarketValue) * 100 : 0;
     const sec = row.holding.sector || 'Other';
-    sectorMap.set(sec, (sectorMap.get(sec) ?? 0) + row.marketValue);
+    sectorMap.set(sec, (sectorMap.get(sec) ?? 0) + row.marketValueDisplay);
   }
 
   const sectorAllocations: SectorAllocation[] = Array.from(sectorMap.entries())
@@ -340,7 +396,7 @@ export function computePortfolioSummary(
   // Portfolio unrealized gain/loss only across positions that have a cost basis
   let costedMarketVal = 0;
   for (const r of rawRows) {
-    if (r.bookCost !== null) costedMarketVal += r.marketValue;
+    if (r.bookCostDisplay !== null) costedMarketVal += r.marketValueDisplay;
   }
   const totalUnrealizedGainLoss = hasAnyBookCost ? costedMarketVal - totalBookCost : 0;
   const totalUnrealizedGainLossPct =
@@ -360,7 +416,7 @@ export function computePortfolioSummary(
       : null;
 
   // Winners & losers (by unrealized % when available, else day %)
-  const rankedByPerf = [...rawRows].filter((r) => r.marketValue > 0);
+  const rankedByPerf = [...rawRows].filter((r) => r.marketValueDisplay > 0);
   let topWinner: HoldingValuation | null = null;
   let topLoser: HoldingValuation | null = null;
   if (rankedByPerf.length > 0) {
@@ -373,7 +429,7 @@ export function computePortfolioSummary(
     topLoser = rankedByPerf[rankedByPerf.length - 1];
   }
 
-  // Sort rows according to user selection
+  // Sort rows according to user selection (currency-normalized for value columns)
   const dir = sortDir === 'asc' ? 1 : -1;
   const rows = [...rawRows].sort((a, b) => {
     switch (sortBy) {
@@ -387,15 +443,15 @@ export function computePortfolioSummary(
       case 'shares':
         return (a.holding.shares - b.holding.shares) * dir;
       case 'price':
-        return (a.price - b.price) * dir;
+        return (a.price * a.fxRateToDisplay - b.price * b.fxRateToDisplay) * dir;
       case 'avgCost':
-        return ((a.holding.avgCost ?? -1) - (b.holding.avgCost ?? -1)) * dir;
+        return (((a.holding.avgCost ?? -1) * a.fxRateToDisplay) - ((b.holding.avgCost ?? -1) * b.fxRateToDisplay)) * dir;
       case 'marketValue':
-        return (a.marketValue - b.marketValue) * dir;
+        return (a.marketValueDisplay - b.marketValueDisplay) * dir;
       case 'bookCost':
-        return ((a.bookCost ?? -1) - (b.bookCost ?? -1)) * dir;
+        return ((a.bookCostDisplay ?? -1) - (b.bookCostDisplay ?? -1)) * dir;
       case 'gainLoss':
-        return ((a.unrealizedGainLoss ?? 0) - (b.unrealizedGainLoss ?? 0)) * dir;
+        return ((a.unrealizedGainLossDisplay ?? 0) - (b.unrealizedGainLossDisplay ?? 0)) * dir;
       case 'gainLossPct':
         return ((a.unrealizedGainLossPct ?? -9999) - (b.unrealizedGainLossPct ?? -9999)) * dir;
       case 'weight':
@@ -403,8 +459,14 @@ export function computePortfolioSummary(
     }
   });
 
+  const hasMixedCurrencies =
+    seenCurrencies.size > 1 || (seenCurrencies.size === 1 && !seenCurrencies.has(displayCurrency));
+
   return {
     rows,
+    displayCurrency,
+    usdToCadRate,
+    hasMixedCurrencies,
     totalMarketValue,
     totalBookCost,
     hasAnyBookCost,
@@ -428,16 +490,16 @@ export function computePortfolioSummary(
  */
 export function createSamplePortfolio(): PortfolioHolding[] {
   const seeds: Array<[symbol: string, shares: number, avgCost: number, fallbackPrice: number]> = [
-    ['ABBV', 20, 185.25, 192.4],
-    ['GOOGL', 110, 178.5, 191.2],
-    ['AMZN', 70, 198.4, 214.8],
-    ['AAPL', 70, 218.65, 242.5],
-    ['AZN', 40, 74.1, 71.8],
-    ['BHP', 100, 52.8, 56.4],
-    ['COST', 20, 885.4, 962.0],
-    ['BOTZ', 190, 33.4, 31.85],
-    ['OXY', 100, 56.2, 49.4],
-    ['RIO', 150, 61.5, 65.8]
+    ['AAPL', 50, 218.65, 242.5],
+    ['GOOGL', 80, 178.5, 191.2],
+    ['AMZN', 60, 198.4, 214.8],
+    ['COST', 15, 885.4, 962.0],
+    ['RY.TO', 75, 152.0, 172.4],
+    ['T.TO', 400, 22.1, 20.5],
+    ['ENB.TO', 200, 51.4, 58.2],
+    ['SHOP.TO', 40, 118.0, 148.5],
+    ['VFV.TO', 60, 132.5, 148.0],
+    ['ABBV', 25, 185.25, 192.4]
   ];
 
   const now = Date.now();
@@ -449,6 +511,7 @@ export function createSamplePortfolio(): PortfolioHolding[] {
       symbol,
       name,
       assetType: inferAssetType({ isEtf: cat?.isEtf, sector, name }),
+      currency: inferCurrency(symbol, cat?.currency),
       shares,
       avgCost,
       sector,
@@ -488,6 +551,7 @@ export function deserializeHoldings(raw: string | null): PortfolioHolding[] | nu
           symbol: sym,
           name,
           assetType,
+          currency: inferCurrency(sym, typeof item.currency === 'string' ? item.currency : undefined),
           shares: Number(item.shares),
           avgCost: typeof item.avgCost === 'number' && Number.isFinite(item.avgCost) && item.avgCost > 0 ? item.avgCost : null,
           sector,
@@ -554,6 +618,7 @@ export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
       symbol,
       name,
       assetType: inferAssetType({ isEtf: cat?.isEtf, sector, name }),
+      currency: inferCurrency(symbol, cat?.currency),
       shares,
       avgCost: avgCost !== null && Number.isFinite(avgCost) && avgCost > 0 ? avgCost : null,
       sector,
@@ -572,15 +637,17 @@ export function exportPortfolioCsv(summary: PortfolioSummary): string {
     'Symbol',
     'Company',
     'Type',
+    'Currency',
     'Sector',
     'Industry',
     'Shares',
     'Price',
     'Day Change %',
     'Avg Cost',
-    'Market Value',
-    'Book Cost',
-    'Unrealized Gain/Loss',
+    'Market Value (Native)',
+    `Market Value (${summary.displayCurrency})`,
+    'Book Cost (Native)',
+    'Unrealized Gain/Loss (Native)',
     'Unrealized Return %',
     'Portfolio Weight %',
     'Trailing P/E',
@@ -595,6 +662,7 @@ export function exportPortfolioCsv(summary: PortfolioSummary): string {
         r.holding.symbol,
         r.holding.name,
         r.holding.assetType,
+        r.nativeCurrency,
         r.holding.sector,
         r.holding.industry,
         r.holding.shares,
@@ -602,6 +670,7 @@ export function exportPortfolioCsv(summary: PortfolioSummary): string {
         r.quote ? r.dayChangePercent.toFixed(2) : '',
         r.holding.avgCost !== null ? r.holding.avgCost.toFixed(4) : '',
         r.marketValue.toFixed(2),
+        r.marketValueDisplay.toFixed(2),
         r.bookCost !== null ? r.bookCost.toFixed(2) : '',
         r.unrealizedGainLoss !== null ? r.unrealizedGainLoss.toFixed(2) : '',
         r.unrealizedGainLossPct !== null ? r.unrealizedGainLossPct.toFixed(2) : '',

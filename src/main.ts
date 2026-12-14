@@ -5,6 +5,7 @@
 import type {
   ChartRange,
   ChartStyle,
+  DisplayCurrency,
   HoldingValuation,
   PortfolioHolding,
   PortfolioSummary,
@@ -25,6 +26,7 @@ import {
   encodePortfolioHash,
   exportPortfolioCsv,
   inferAssetType,
+  inferCurrency,
   loadHoldingsFromStorage,
   mutateHoldings,
   removeHolding,
@@ -32,13 +34,16 @@ import {
   type PositionActionMode
 } from './core/portfolio.js';
 import {
+  FX_SYMBOL_USDCAD,
   fetchLiveQuotes,
   fetchStockChart,
   fetchStockDetail,
   getApiBase,
   getLogoCandidates,
   loadCachedQuotes,
+  loadCachedUsdCadRate,
   saveCachedQuotes,
+  saveCachedUsdCadRate,
   searchRemoteSymbols,
   setApiBaseOverride
 } from './core/market-api.js';
@@ -64,7 +69,7 @@ import {
   formatTimeShort,
   parseNumericInput
 } from './core/format.js';
-import { CATALOG_BY_SYMBOL, SP500_COUNT } from './data/stock-catalog.js';
+import { CANADIAN_COUNT, CATALOG_BY_SYMBOL, SP500_COUNT } from './data/stock-catalog.js';
 import { StockChartInstance } from './charts/stock-chart.js';
 
 const TONE_NAMES: Record<ThemeLevel, string> = {
@@ -85,6 +90,7 @@ interface SavedUiPrefs {
   expandedRange?: ChartRange;
   expandedChartStyle?: ChartStyle;
   costEntryMode?: 'perShare' | 'total';
+  displayCurrency?: DisplayCurrency;
 }
 
 function loadUiPrefs(): SavedUiPrefs {
@@ -104,7 +110,8 @@ function saveUiPrefs(): void {
       sortDir: state.sortDir,
       expandedRange: state.expandedRange,
       expandedChartStyle: state.expandedChartStyle,
-      costEntryMode: state.costEntryMode
+      costEntryMode: state.costEntryMode,
+      displayCurrency: state.displayCurrency
     };
     localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(prefs));
   } catch {
@@ -117,6 +124,8 @@ interface AppState {
   holdings: PortfolioHolding[];
   quotes: Map<string, StockQuote>;
   prevPrices: Map<string, number>;
+  displayCurrency: DisplayCurrency;
+  usdToCadRate: number;
   sortBy: SortColumn;
   sortDir: SortDirection;
   filterQuery: string;
@@ -150,6 +159,8 @@ const state: AppState = {
   holdings: [],
   quotes: new Map(),
   prevPrices: new Map(),
+  displayCurrency: 'USD',
+  usdToCadRate: 1.4,
   sortBy: 'marketValue',
   sortDir: 'desc',
   filterQuery: '',
@@ -572,20 +583,33 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
     state.prevPrices.set(sym, q.price);
   }
 
+  // Always fetch live USD/CAD FX rate alongside North American stock quotes
+  symbols.add(FX_SYMBOL_USDCAD);
+
   try {
     const res = await fetchLiveQuotes(Array.from(symbols));
     for (const q of res.quotes) {
-      state.quotes.set(q.symbol.toUpperCase(), q);
+      const symKey = q.symbol.toUpperCase();
+      if (symKey === FX_SYMBOL_USDCAD && q.price > 0.8 && q.price < 2.2) {
+        state.usdToCadRate = q.price;
+        saveCachedUsdCadRate(q.price);
+        continue;
+      }
+      state.quotes.set(symKey, q);
     }
     saveCachedQuotes(state.quotes);
 
-    // Enrich holdings with better exchange/name/last-known price and persist client-side
+    // Enrich holdings with better exchange/name/currency/last-known price and persist client-side
     let mutated = false;
     for (const h of state.holdings) {
       const q = state.quotes.get(h.symbol.toUpperCase());
       if (q) {
         if (!h.exchange && q.exchange) {
           h.exchange = q.exchange;
+          mutated = true;
+        }
+        if (q.currency && h.currency !== q.currency) {
+          h.currency = q.currency;
           mutated = true;
         }
         if (h.name === h.symbol && q.name && q.name !== h.symbol) {
@@ -608,7 +632,8 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
     state.lastUpdatedAt = res.timestamp;
     state.lastFeedError = null;
     state.countdown = AUTO_REFRESH_SECONDS;
-    if (manual) showToast(`Updated ${res.quotes.length} live stock quotes.`);
+    const stockQuoteCount = res.quotes.filter((q) => q.symbol.toUpperCase() !== FX_SYMBOL_USDCAD).length;
+    if (manual) showToast(`Updated ${stockQuoteCount} live stock quotes.`);
   } catch (err) {
     state.lastFeedError = err instanceof Error ? err.message : 'Unable to reach market feed';
     if (manual) showToast('Could not reach live quote proxy — displaying cached/manual prices.');
@@ -640,24 +665,43 @@ function getCurrentSummary(): PortfolioSummary {
   return computePortfolioSummary(state.holdings, state.quotes, {
     isDark: isDarkTheme(),
     sortBy: state.sortBy,
-    sortDir: state.sortDir
+    sortDir: state.sortDir,
+    displayCurrency: state.displayCurrency,
+    usdToCadRate: state.usdToCadRate
   });
 }
 
 function renderPortfolioScreen(flashPriceTicks = false): void {
   const summary = getCurrentSummary();
+  const dispCur = summary.displayCurrency;
   $('tab-count-badge').textContent = String(summary.holdingCount);
 
+  // Sync USD / CAD Display Currency Switcher
+  document.querySelectorAll<HTMLButtonElement>('[data-display-cur]').forEach((btn) => {
+    const active = btn.dataset.displayCur === dispCur;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+
   // Hero Card
-  $('out-market-value').textContent = formatMoney(summary.totalMarketValue, 'USD', 2);
+  $('out-market-value').textContent = formatMoney(summary.totalMarketValue, dispCur, 2);
+  $('out-currency-tag').textContent = dispCur;
   $('out-holdings-pill').textContent = `${summary.holdingCount} ${summary.holdingCount === 1 ? 'Holding' : 'Holdings'}`;
 
+  const fxPill = $('out-fx-pill');
+  if (summary.hasMixedCurrencies || dispCur === 'CAD') {
+    fxPill.hidden = false;
+    fxPill.textContent = `FX 1 USD = ${summary.usdToCadRate.toFixed(3)} CAD`;
+  } else {
+    fxPill.hidden = true;
+  }
+
   const dayPill = $('out-day-pill');
-  dayPill.textContent = `Today ${formatSignedMoney(summary.totalDayChange)} (${formatSignedPercent(summary.totalDayChangePct)})`;
+  dayPill.textContent = `Today ${formatSignedMoney(summary.totalDayChange, dispCur)} (${formatSignedPercent(summary.totalDayChangePct)})`;
   dayPill.classList.toggle('is-negative', summary.totalDayChange < -0.005);
 
   if (summary.holdingCount === 0) {
-    $('out-hero-sub').textContent = 'Add stocks from the 503+ S&P 500 catalog or any global exchange to track live value.';
+    $('out-hero-sub').textContent = 'Add stocks from the S&P 500, Canadian TSX (.TO), or any North American exchange to track live value.';
   } else if (summary.topWinner && summary.topLoser && summary.holdingCount > 1) {
     const winPct = summary.topWinner.unrealizedGainLossPct ?? summary.topWinner.dayChangePercent;
     $('out-hero-sub').textContent = `Top performer: ${summary.topWinner.holding.symbol} (${formatSignedPercent(winPct)}) · Click any row to open interactive chart & fundamentals.`;
@@ -665,11 +709,11 @@ function renderPortfolioScreen(flashPriceTicks = false): void {
     $('out-hero-sub').textContent = 'Click any stock row to expand its live chart, volume, fundamentals, and analyst consensus.';
   }
 
-  $('out-print-meta').textContent = `Generated ${formatMarketTimestamp(Date.now())} · ${summary.holdingCount} holdings · Source: Yahoo Finance`;
+  $('out-print-meta').textContent = `Generated ${formatMarketTimestamp(Date.now())} · ${summary.holdingCount} holdings (${dispCur}) · Source: Yahoo Finance`;
 
   // 3 Executive Metric Cards
   const totalShares = state.holdings.reduce((acc, h) => acc + h.shares, 0);
-  $('out-book-cost').textContent = summary.hasAnyBookCost ? formatMoney(summary.totalBookCost) : '—';
+  $('out-book-cost').textContent = summary.hasAnyBookCost ? formatMoney(summary.totalBookCost, dispCur) : '—';
   $('out-book-cost-sub').textContent = summary.hasAnyBookCost
     ? `${formatShares(totalShares)} total shares across ${summary.holdingCount} tickers`
     : 'Enter Avg Cost to track cost basis';
@@ -678,7 +722,7 @@ function renderPortfolioScreen(flashPriceTicks = false): void {
   const glPctEl = $('out-unrealized-pct');
   glEl.classList.remove('is-gain', 'is-loss');
   if (summary.hasAnyBookCost) {
-    glEl.textContent = formatSignedMoney(summary.totalUnrealizedGainLoss);
+    glEl.textContent = formatSignedMoney(summary.totalUnrealizedGainLoss, dispCur);
     if (summary.totalUnrealizedGainLoss > 0.005) glEl.classList.add('is-gain');
     else if (summary.totalUnrealizedGainLoss < -0.005) glEl.classList.add('is-loss');
     glPctEl.textContent = `${formatSignedPercent(summary.totalUnrealizedGainLossPct)} unrealized return`;
@@ -730,7 +774,7 @@ function renderAllocationRibbon(summary: PortfolioSummary): void {
   bar.innerHTML = summary.sectorAllocations
     .map((sec) => {
       const dimmed = state.sectorFilter && state.sectorFilter !== sec.sector ? ' is-dimmed' : '';
-      return `<div class="alloc-seg${dimmed}" data-sector-filter="${escapeHtml(sec.sector)}" style="width:${sec.weightPct.toFixed(2)}%;background:${sec.color}" title="${escapeHtml(sec.sector)}: ${sec.weightPct.toFixed(1)}% (${formatMoney(sec.marketValue, 'USD', 0)})"></div>`;
+      return `<div class="alloc-seg${dimmed}" data-sector-filter="${escapeHtml(sec.sector)}" style="width:${sec.weightPct.toFixed(2)}%;background:${sec.color}" title="${escapeHtml(sec.sector)}: ${sec.weightPct.toFixed(1)}% (${formatMoney(sec.marketValue, summary.displayCurrency, 0)})"></div>`;
     })
     .join('');
 
@@ -804,16 +848,24 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
         ? 'is-down'
         : 'val-muted';
 
+    const pe = row.peBubble;
+    const currency = row.nativeCurrency;
+    const showCurBadge = summary.hasMixedCurrencies || currency !== summary.displayCurrency;
+    const curBadgeHtml = showCurBadge
+      ? `<span class="cur-pill${currency === 'CAD' ? ' is-cad' : ''}" title="Trades in ${escapeHtml(currency)}">${escapeHtml(currency)}</span>`
+      : '';
+    const convertedHint =
+      currency !== summary.displayCurrency
+        ? `title="≈ ${formatMoney(row.marketValueDisplay, summary.displayCurrency)} ${summary.displayCurrency}"`
+        : '';
+
     const glHtml =
       row.unrealizedGainLoss !== null
         ? `<div class="gl-stack">
-             <span class="gl-amt ${glCls}">${formatSignedMoney(row.unrealizedGainLoss, row.quote?.currency || 'USD')}</span>
+             <span class="gl-amt ${glCls}">${formatSignedMoney(row.unrealizedGainLoss, currency)}</span>
              <span class="gl-pct ${glCls}">${formatSignedPercent(row.unrealizedGainLossPct)}</span>
            </div>`
         : `<span class="val-muted">—</span>`;
-
-    const pe = row.peBubble;
-    const currency = row.quote?.currency || 'USD';
 
     htmlParts.push(`
       <tr class="holding-row${isExpanded ? ' is-expanded' : ''}${flashCls}" data-symbol="${escapeHtml(sym)}" tabindex="0" aria-expanded="${isExpanded ? 'true' : 'false'}">
@@ -829,6 +881,7 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
               <span class="ticker-line">
                 <span class="country-flag" aria-hidden="true">${countryFlag(row.holding.country)}</span>
                 <span class="ticker-sym">${escapeHtml(sym)}</span>
+                ${curBadgeHtml}
                 ${row.holding.assetType !== 'Stock' ? `<span class="asset-type-pill">${escapeHtml(row.holding.assetType)}</span>` : ''}
               </span>
               <span class="company-sub" title="${escapeHtml(row.holding.name)}">${escapeHtml(row.holding.name)}</span>
@@ -846,7 +899,7 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
           </div>
         </td>
         <td class="col-avg num hide-sm">${formatAvgCost(row.holding.avgCost, currency)}</td>
-        <td class="col-mkt num val-strong">${formatMoney(row.marketValue, currency)}</td>
+        <td class="col-mkt num val-strong" ${convertedHint}>${formatMoney(row.marketValue, currency)}</td>
         <td class="col-book num hide-md">${row.bookCost !== null ? formatMoney(row.bookCost, currency) : '<span class="val-muted">—</span>'}</td>
         <td class="col-gl num">${glHtml}</td>
         <td class="col-weight num hide-sm">
@@ -1363,6 +1416,13 @@ function renderAutocompleteDropdown(query: string): void {
   dropdown.innerHTML = state.suggestions
     .map((item, idx) => {
       const active = idx === state.activeSuggestionIdx ? ' is-active' : '';
+      const exchBadge = item.isTsx
+        ? `<span class="ac-tsx-badge">${escapeHtml(item.exchange || 'TSX')} · CAD</span>`
+        : item.isSp500
+        ? `<span class="ac-sp-badge">S&amp;P 500</span>`
+        : item.exchange
+        ? `<span class="ac-sp-badge">${escapeHtml(item.exchange)}${item.currency ? ` · ${escapeHtml(item.currency)}` : ''}</span>`
+        : '';
       return `
         <button type="button" class="ac-item${active}" role="option" id="ac-opt-${idx}" aria-selected="${idx === state.activeSuggestionIdx}" data-ac-idx="${idx}">
           ${renderMicroLogoHtml(item.symbol, 'sm')}
@@ -1370,7 +1430,7 @@ function renderAutocompleteDropdown(query: string): void {
             <span class="ac-top">
               <span class="country-flag" aria-hidden="true">${countryFlag(item.country)}</span>
               <span class="ac-sym">${highlightMatch(item.symbol, query)}</span>
-              ${item.isSp500 ? `<span class="ac-sp-badge">S&amp;P 500</span>` : ''}
+              ${exchBadge}
               ${item.isEtf ? `<span class="ac-sp-badge">ETF</span>` : ''}
               ${item.inPortfolio ? `<span class="ac-held-badge">Held</span>` : ''}
             </span>
@@ -1390,18 +1450,24 @@ async function selectStockForComposer(
   const held = getHeldSymbolsSet();
   let suggestion: SearchSuggestion;
   if (typeof symbolOrSuggestion === 'string') {
-    const sym = symbolOrSuggestion.trim().toUpperCase().replace(/\./g, '-');
+    const rawSym = symbolOrSuggestion.trim().toUpperCase();
+    // Preserve exchange suffixes (.TO, .V, .NE, .L, .AX) while normalizing US class-share dots (BRK.B -> BRK-B)
+    const sym = /\.(TO|V|NE|L|AX|PA|DE)$/.test(rawSym) ? rawSym : rawSym.replace(/\./g, '-');
     const existing = state.holdings.find((h) => h.symbol === sym);
     const cat = CATALOG_BY_SYMBOL.get(sym);
+    const isTsx = Boolean(cat?.isTsx) || /\.(TO|V|NE)$/.test(sym);
     suggestion = {
       symbol: sym,
       name: existing?.name || cat?.name || sym,
       sector: existing?.sector || cat?.sector || 'Other',
       industry: existing?.industry || cat?.industry || 'General',
-      country: existing?.country || cat?.country || 'US',
-      exchange: existing?.exchange || cat?.exchange,
+      country: existing?.country || cat?.country || (isTsx ? 'CA' : 'US'),
+      exchange: existing?.exchange || cat?.exchange || (isTsx ? 'TSX' : undefined),
+      currency: existing?.currency || cat?.currency || inferCurrency(sym),
       isSp500: Boolean(cat?.isSp500),
+      isTsx,
       isEtf: Boolean(cat?.isEtf),
+      dualSymbol: cat?.dualSymbol,
       source: 'catalog',
       inPortfolio: held.has(sym)
     };
@@ -1525,19 +1591,20 @@ function renderSelectedStockBanner(): void {
   $('selected-flag').innerHTML = countryFlag(sel.country);
   $('selected-symbol').textContent = sel.symbol;
   $('selected-name').textContent = sel.name;
-  $('selected-sector').textContent = `${sel.sector}${sel.industry && sel.industry !== sel.sector ? ` · ${sel.industry}` : ''}`;
-
   const q = state.selectedQuote ?? state.quotes.get(sel.symbol) ?? null;
+  const selCur = q?.currency || sel.currency || inferCurrency(sel.symbol);
+  const exchTag = sel.exchange ? `${sel.exchange} · ${selCur}` : selCur;
+  $('selected-sector').textContent = `${exchTag} · ${sel.sector}${sel.industry && sel.industry !== sel.sector ? ` · ${sel.industry}` : ''}`;
   $('selected-pe-slot').innerHTML = renderPeBubbleHtml(q?.trailingPE ?? null, sel.sector, sel.industry, true);
 
   if (q && q.price > 0) {
-    $('selected-price').textContent = formatPrice(q.price, q.currency);
+    $('selected-price').textContent = `${formatPrice(q.price, selCur)} ${selCur}`;
     const chgEl = $('selected-change');
-    chgEl.textContent = `${formatSignedMoney(q.dayChange, q.currency)} (${formatSignedPercent(q.dayChangePercent)}) today`;
+    chgEl.textContent = `${formatSignedMoney(q.dayChange, selCur)} (${formatSignedPercent(q.dayChangePercent)}) today`;
     chgEl.className = `selected-change ${q.dayChange >= 0 ? 'is-up' : 'is-down'}`;
   } else {
     $('selected-price').textContent = '—';
-    $('selected-change').textContent = 'Live quote pending';
+    $('selected-change').textContent = `Trades in ${selCur} · Live quote pending`;
     $('selected-change').className = 'selected-change';
   }
 
@@ -1545,7 +1612,7 @@ function renderSelectedStockBanner(): void {
   if (existing) {
     const val = (q?.price ?? existing.manualPrice ?? existing.avgCost ?? 0) * existing.shares;
     note.hidden = false;
-    note.innerHTML = `Currently in portfolio: <strong>${formatShares(existing.shares)} shares</strong>${existing.avgCost !== null ? ` · Avg cost <strong>${formatAvgCost(existing.avgCost)}</strong>` : ''}${val > 0 ? ` · Value <strong>${formatMoney(val)}</strong>` : ''}`;
+    note.innerHTML = `Currently in portfolio: <strong>${formatShares(existing.shares)} shares</strong>${existing.avgCost !== null ? ` · Avg cost <strong>${formatAvgCost(existing.avgCost, selCur)}</strong>` : ''}${val > 0 ? ` · Value <strong>${formatMoney(val, selCur)} ${selCur}</strong>` : ''}`;
   } else {
     note.hidden = true;
   }
@@ -1613,12 +1680,13 @@ function renderComposerPreview(): void {
   const nextHolding = simulated.holdings.find((h) => h.symbol === sel.symbol);
   const resultingShares = nextHolding?.shares ?? 0;
   const resultingAvg = nextHolding?.avgCost ?? null;
+  const selCur = state.selectedQuote?.currency || sel.currency || inferCurrency(sel.symbol);
   const estVal = resultingShares * (livePrice || resultingAvg || 0);
 
   preview.hidden = false;
   $('prev-qty').textContent = resultingShares > 0 ? `${formatShares(resultingShares)} sh` : 'Removed (0)';
-  $('prev-avg').textContent = formatAvgCost(resultingAvg);
-  $('prev-val').textContent = resultingShares > 0 ? formatMoney(estVal) : '$0.00';
+  $('prev-avg').textContent = formatAvgCost(resultingAvg, selCur);
+  $('prev-val').textContent = resultingShares > 0 ? `${formatMoney(estVal, selCur)} ${selCur}` : '$0.00';
 
   submitBtn.disabled = false;
   if (state.composerMode === 'add') {
@@ -1641,17 +1709,18 @@ function renderComposerPreview(): void {
 function renderDeskList(): void {
   const summary = getCurrentSummary();
   $('desk-count').textContent = String(summary.holdingCount);
-  $('desk-total-pill').textContent = formatMoney(summary.totalMarketValue);
+  $('desk-total-pill').textContent = `${formatMoney(summary.totalMarketValue, summary.displayCurrency)} ${summary.displayCurrency}`;
 
   const list = $('desk-list');
   if (summary.rows.length === 0) {
-    list.innerHTML = `<div class="desk-empty">No stocks tracked yet. Use the search box on the left to add any of the ${SP500_COUNT}+ S&amp;P 500 or global stocks.</div>`;
+    list.innerHTML = `<div class="desk-empty">No stocks tracked yet. Use the search box on the left to add any US (S&amp;P 500) or Canadian (TSX .TO / dual-listed) stock or ETF.</div>`;
     return;
   }
 
   list.innerHTML = summary.rows
     .map((r) => {
       const sym = r.holding.symbol;
+      const cur = r.nativeCurrency;
       const pe = r.peBubble;
       return `
         <div class="desk-row" data-desk-sym="${escapeHtml(sym)}">
@@ -1659,11 +1728,13 @@ function renderDeskList(): void {
             ${renderMicroLogoHtml(sym, 'sm')}
             <div class="desk-row-info">
               <div class="desk-row-sym-line">
+                <span class="country-flag" aria-hidden="true">${countryFlag(r.holding.country)}</span>
                 <span class="desk-row-sym">${escapeHtml(sym)}</span>
+                <span class="cur-pill${cur === 'CAD' ? ' is-cad' : ''}">${escapeHtml(cur)}</span>
                 <span class="pe-bubble pe-bubble-sm" style="background:${pe.bgColor};border-color:${pe.borderColor};color:${pe.textColor}">${escapeHtml(pe.label)}</span>
               </div>
               <div class="desk-row-sub">
-                ${formatMoney(r.marketValue)} · ${formatPrice(r.price)}${r.holding.avgCost !== null ? ` · Avg ${formatAvgCost(r.holding.avgCost)}` : ''}
+                ${formatMoney(r.marketValue, cur)} · ${formatPrice(r.price, cur)}${r.holding.avgCost !== null ? ` · Avg ${formatAvgCost(r.holding.avgCost, cur)}` : ''}
               </div>
             </div>
           </div>
@@ -1705,6 +1776,18 @@ function syncCostModeLabels(): void {
    ========================================================================= */
 
 function bindEvents(): void {
+  // Display Currency Switch (USD <-> CAD)
+  document.querySelectorAll<HTMLButtonElement>('[data-display-cur]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const cur = btn.dataset.displayCur as DisplayCurrency;
+      if (cur !== 'USD' && cur !== 'CAD') return;
+      state.displayCurrency = cur;
+      saveUiPrefs();
+      renderAll();
+      showToast(`Portfolio totals switched to ${cur}.`);
+    });
+  });
+
   // Screen Switcher
   document.querySelectorAll<HTMLButtonElement>('[data-screen]').forEach((btn) => {
     btn.addEventListener('click', () => switchScreen(btn.dataset.screen as ScreenMode));
@@ -2046,6 +2129,7 @@ function bindEvents(): void {
       symbol: sel.symbol,
       name: sel.name,
       assetType: inferAssetType({ isEtf: sel.isEtf, sector: sel.sector, name: sel.name }),
+      currency: state.selectedQuote?.currency || sel.currency || inferCurrency(sel.symbol),
       shares: cleanShares,
       avgCost: avgCostVal,
       mode: state.composerMode,
@@ -2149,11 +2233,11 @@ function bindEvents(): void {
    ========================================================================= */
 
 function init(): void {
-  $('catalog-count-pill').textContent = `${SP500_COUNT}+ S&P 500 · Global`;
+  $('catalog-count-pill').textContent = `${SP500_COUNT} US · ${CANADIAN_COUNT} CA · Global`;
   bindLogoErrorFallback();
   setupHeaderControls();
 
-  // Restore user preferences (auto-refresh, sort order, chart style/range, cost entry mode)
+  // Restore user preferences (auto-refresh, sort order, chart style/range, cost entry mode, display currency)
   try {
     const savedAuto = localStorage.getItem(AUTO_REFRESH_STORAGE_KEY);
     if (savedAuto === '0') state.autoRefresh = false;
@@ -2166,9 +2250,13 @@ function init(): void {
   if (prefs.expandedRange) state.expandedRange = prefs.expandedRange;
   if (prefs.expandedChartStyle) state.expandedChartStyle = prefs.expandedChartStyle;
   if (prefs.costEntryMode) state.costEntryMode = prefs.costEntryMode;
+  if (prefs.displayCurrency === 'USD' || prefs.displayCurrency === 'CAD') {
+    state.displayCurrency = prefs.displayCurrency;
+  }
 
-  // Load cached quotes immediately for zero-latency first paint
+  // Load cached quotes & USD/CAD FX rate immediately for zero-latency first paint
   state.quotes = loadCachedQuotes();
+  state.usdToCadRate = loadCachedUsdCadRate();
 
   // Priority: URL shared portfolio hash -> LocalStorage -> Empty Portfolio on first launch
   const fromHash = decodePortfolioHash(window.location.hash);

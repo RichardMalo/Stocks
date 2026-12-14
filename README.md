@@ -1,7 +1,7 @@
 # True Stock Tracker
 
-> **An Atelier-Grade, Private Equity Portfolio Tracker**  
-> *Minimalist Luxury | High Horology Precision | 503+ S&P 500 + Global Tickers | 100% Client-Side Privacy*
+> **An Atelier-Grade, Private North American Equity Portfolio Tracker**  
+> *Minimalist Luxury | High Horology Precision | 503 S&P 500 + 236 Canadian (TSX & Dual-Listed) + Live USD/CAD FX | 100% Client-Side Privacy*
 
 ---
 

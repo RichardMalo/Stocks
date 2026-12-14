@@ -10,12 +10,18 @@ import {
 } from '../src/core/portfolio.js';
 import type { PortfolioHolding, StockQuote } from '../src/core/types.js';
 
-function makeQuote(symbol: string, price: number, trailingPE: number | null, dayChange = 1): StockQuote {
+function makeQuote(
+  symbol: string,
+  price: number,
+  trailingPE: number | null,
+  dayChange = 1,
+  currency = 'USD'
+): StockQuote {
   return {
     symbol,
     name: symbol,
-    exchange: 'NASDAQ',
-    currency: 'USD',
+    exchange: currency === 'CAD' ? 'Toronto' : 'NASDAQ',
+    currency,
     price,
     previousClose: price - dayChange,
     open: price - dayChange,
@@ -72,6 +78,7 @@ describe('Portfolio Position Math & Valuation', () => {
         symbol: 'GOOGL',
         name: 'Alphabet Inc.',
         assetType: 'Stock',
+        currency: 'USD',
         shares: 50,
         avgCost: 180,
         sector: 'Communication Services',
@@ -107,6 +114,7 @@ describe('Portfolio Position Math & Valuation', () => {
         symbol: 'AAPL',
         name: 'Apple Inc.',
         assetType: 'Stock',
+        currency: 'USD',
         shares: 10,
         avgCost: 200,
         sector: 'Information Technology',
@@ -118,6 +126,7 @@ describe('Portfolio Position Math & Valuation', () => {
         symbol: 'OXY',
         name: 'Occidental Petroleum',
         assetType: 'Stock',
+        currency: 'USD',
         shares: 40,
         avgCost: 60,
         sector: 'Energy',
@@ -204,5 +213,39 @@ describe('Portfolio Position Math & Valuation', () => {
       avgCost: 74.1
     });
     expect(deserializeHoldings(null)).toBeNull();
+  });
+
+  it('converts mixed USD (US) and CAD (TSX) holdings cleanly into either USD or CAD totals', () => {
+    let holdings: PortfolioHolding[] = [];
+    holdings = mutateHoldings(holdings, { symbol: 'TU', shares: 100, avgCost: 10, mode: 'add' }).holdings; // USD
+    holdings = mutateHoldings(holdings, { symbol: 'T.TO', shares: 100, avgCost: 14, mode: 'add' }).holdings; // CAD
+
+    expect(holdings.find((h) => h.symbol === 'TU')?.currency).toBe('USD');
+    expect(holdings.find((h) => h.symbol === 'T.TO')?.currency).toBe('CAD');
+
+    const quotes = new Map<string, StockQuote>([
+      ['TU', makeQuote('TU', 10, 20, 0, 'USD')], // $1,000 USD
+      ['T.TO', makeQuote('T.TO', 14, 20, 0, 'CAD')] // $1,400 CAD = $1,000 USD @ 1.40
+    ]);
+
+    const inUsd = computePortfolioSummary(holdings, quotes, {
+      isDark: false,
+      sortBy: 'symbol',
+      sortDir: 'asc',
+      displayCurrency: 'USD',
+      usdToCadRate: 1.4
+    });
+    expect(inUsd.hasMixedCurrencies).toBe(true);
+    expect(inUsd.totalMarketValue).toBeCloseTo(2000, 2);
+    expect(inUsd.rows[0].weightPct).toBeCloseTo(50, 1);
+
+    const inCad = computePortfolioSummary(holdings, quotes, {
+      isDark: false,
+      sortBy: 'symbol',
+      sortDir: 'asc',
+      displayCurrency: 'CAD',
+      usdToCadRate: 1.4
+    });
+    expect(inCad.totalMarketValue).toBeCloseTo(2800, 2);
   });
 });

@@ -1051,7 +1051,46 @@ html[data-theme='dark'] .icon-moon {
   display: flex;
   justify-content: space-between;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.hero-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.hero-currency-switch {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.09);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+
+.hero-cur-btn {
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.7);
+  font-family: inherit;
+  font-size: 0.68rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.hero-cur-btn:hover:not(.active) {
+  color: #ffffff;
+}
+
+.hero-cur-btn.active {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
 }
 
 .hero-label {
@@ -1744,6 +1783,32 @@ html[data-theme='dark'] .icon-moon {
   border-radius: 4px;
   background: var(--accent-soft);
   color: var(--muted);
+}
+
+.cur-pill {
+  font-size: 0.58rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.cur-pill.is-cad {
+  background: var(--loss-soft);
+  color: var(--loss);
+}
+
+.ac-tsx-badge {
+  font-size: 0.61rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--loss-soft);
+  color: var(--loss);
 }
 
 .company-sub {

@@ -14,7 +14,31 @@ import type {
 import { CATALOG_BY_SYMBOL } from '../data/stock-catalog.js';
 
 const QUOTE_CACHE_KEY = 'truestock:quoteCache:v1';
+const FX_CACHE_KEY = 'truestock:fxUsdCad:v1';
 const API_BASE_KEY = 'truestock:apiBase';
+
+export const DEFAULT_USD_CAD_RATE = 1.4;
+export const FX_SYMBOL_USDCAD = 'USDCAD=X';
+
+export function loadCachedUsdCadRate(): number {
+  try {
+    const raw = localStorage.getItem(FX_CACHE_KEY);
+    if (!raw) return DEFAULT_USD_CAD_RATE;
+    const val = Number(raw);
+    return Number.isFinite(val) && val > 0.8 && val < 2.2 ? val : DEFAULT_USD_CAD_RATE;
+  } catch {
+    return DEFAULT_USD_CAD_RATE;
+  }
+}
+
+export function saveCachedUsdCadRate(rate: number): void {
+  if (!Number.isFinite(rate) || rate <= 0.8 || rate >= 2.2) return;
+  try {
+    localStorage.setItem(FX_CACHE_KEY, rate.toFixed(5));
+  } catch {
+    // ignore
+  }
+}
 
 interface CacheEntry<T> {
   data: T;
@@ -476,6 +500,10 @@ export async function searchRemoteSymbols(
           : symbol.endsWith('.AX')
           ? 'AU'
           : 'US');
+      const isTsx = symbol.endsWith('.TO') || symbol.endsWith('.V') || symbol.endsWith('.NE');
+      const currency =
+        cat?.currency ??
+        (isTsx ? 'CAD' : 'USD');
       out.push({
         symbol,
         name: String(item.longname || item.shortname || cat?.name || symbol),
@@ -483,8 +511,11 @@ export async function searchRemoteSymbols(
         industry: String(item.industryDisp || item.industry || cat?.industry || qType),
         country,
         exchange,
+        currency,
         isSp500: Boolean(cat?.isSp500),
+        isTsx: Boolean(cat?.isTsx) || isTsx,
         isEtf: qType === 'ETF' || Boolean(cat?.isEtf),
+        dualSymbol: cat?.dualSymbol,
         source: 'yahoo',
         inPortfolio: heldSymbols.has(symbol)
       });
@@ -507,10 +538,47 @@ export interface LogoCandidate {
  * 2. parqet: crisp brand marks for ETFs/ADRs/class shares (BOTZ, BRK-B, VOO)
  * 3. financialmodelingprep: wide-coverage fallback (with luminance check for white-on-transparent logos)
  */
+/**
+ * Returns ordered high-coverage micro-logo CDN candidates for a stock ticker.
+ *
+ * IMPORTANT: Canadian TSX tickers (e.g. T.TO = TELUS, L.TO = Loblaw, H.TO = Hydro One,
+ * SAP.TO = Saputo) MUST NOT strip `.TO` into a colliding US symbol (T = AT&T, L = Loews, SAP = SAP SE).
+ * - For suffixed TSX/international symbols (.TO, .V, .NE, .L, .AX): query exact symbol on Parqet & FMP,
+ *   and also use verified `dualSymbol` (e.g. T.TO -> TU, CNR.TO -> CNI, ABX.TO -> GOLD) when present.
+ * - For US / dual-listed US symbols (AAPL, GOOGL, TU, RY, SHOP): use nvstly -> parqet -> fmp.
+ */
 export function getLogoCandidates(symbol: string): LogoCandidate[] {
   const sym = symbol.trim().toUpperCase();
-  const baseSym = sym.replace(/\.(TO|V|L|AX|NE|PA|DE)$/, '');
-  const dotSym = baseSym.replace(/-/g, '.');
+  const cat = CATALOG_BY_SYMBOL.get(sym);
+  const hasExchangeSuffix = /\.(TO|V|NE|L|AX|PA|DE|HK|T)$/.test(sym);
+
+  if (hasExchangeSuffix) {
+    const out: LogoCandidate[] = [];
+    // If we have a verified US dual-listed ticker (e.g. T.TO -> TU, RY.TO -> RY, CNR.TO -> CNI),
+    // nvstly gives crisp full-res brand marks with CORS luminance protection!
+    if (cat?.dualSymbol && !cat.dualSymbol.includes('.')) {
+      const dualDot = cat.dualSymbol.replace(/-/g, '.');
+      out.push({
+        url: `https://raw.githubusercontent.com/nvstly/icons/main/ticker_icons/${encodeURIComponent(dualDot)}.png`,
+        fit: 'contain',
+        cors: true
+      });
+    }
+    // Parqet and FMP both support full TSX symbols (e.g. L.TO, CSU.TO, DOL.TO, VFV.TO, XEQT.TO) natively!
+    out.push({
+      url: `https://assets.parqet.com/logos/symbol/${encodeURIComponent(sym)}?format=png`,
+      fit: 'contain',
+      cors: false
+    });
+    out.push({
+      url: `https://financialmodelingprep.com/image-stock/${encodeURIComponent(sym)}.png`,
+      fit: 'contain',
+      cors: true
+    });
+    return out;
+  }
+
+  const dotSym = sym.replace(/-/g, '.');
   return [
     {
       url: `https://raw.githubusercontent.com/nvstly/icons/main/ticker_icons/${encodeURIComponent(dotSym)}.png`,
@@ -518,7 +586,7 @@ export function getLogoCandidates(symbol: string): LogoCandidate[] {
       cors: true
     },
     {
-      url: `https://assets.parqet.com/logos/symbol/${encodeURIComponent(baseSym)}?format=png`,
+      url: `https://assets.parqet.com/logos/symbol/${encodeURIComponent(sym)}?format=png`,
       fit: 'contain',
       cors: false
     },

@@ -4,12 +4,54 @@ import {
   mergeSearchSuggestions,
   searchLocalCatalog
 } from '../src/core/catalog-search.js';
-import { SP500_COUNT, STOCK_CATALOG } from '../src/data/stock-catalog.js';
+import { getLogoCandidates } from '../src/core/market-api.js';
+import { CANADIAN_COUNT, SP500_COUNT, STOCK_CATALOG, TSX_COUNT } from '../src/data/stock-catalog.js';
 
-describe('S&P 500+ Stock Catalog & Instant Pre-Fill Search', () => {
-  it('contains all 500+ S&P 500 constituents plus flagship ETFs and ADRs', () => {
+describe('North American (US S&P 500 + Canadian TSX) Catalog & Pre-Fill Search', () => {
+  it('contains 500+ S&P 500 US stocks AND 200+ Canadian TSX & dual-listed equities/ETFs', () => {
     expect(SP500_COUNT).toBeGreaterThanOrEqual(500);
-    expect(STOCK_CATALOG.length).toBeGreaterThanOrEqual(580);
+    expect(CANADIAN_COUNT).toBeGreaterThanOrEqual(200);
+    expect(TSX_COUNT).toBeGreaterThanOrEqual(150);
+    expect(STOCK_CATALOG.length).toBeGreaterThanOrEqual(800);
+  });
+
+  it('finds BOTH US-listed (TU) and TSX-listed (T.TO) Canadian dual-listed equities cleanly', () => {
+    const emptyHeld = new Set<string>();
+
+    const telusByName = searchLocalCatalog('Telus', emptyHeld);
+    const telusSyms = telusByName.map((s) => s.symbol);
+    expect(telusSyms).toContain('TU');
+    expect(telusSyms).toContain('T.TO');
+
+    const byTu = searchLocalCatalog('TU', emptyHeld);
+    expect(byTu[0].symbol).toBe('TU');
+    expect(byTu.some((s) => s.symbol === 'T.TO')).toBe(true);
+
+    const byTto = searchLocalCatalog('T.TO', emptyHeld);
+    expect(byTto[0].symbol).toBe('T.TO');
+    expect(byTto[0].currency).toBe('CAD');
+    expect(byTto.some((s) => s.symbol === 'TU')).toBe(true);
+
+    const byCsu = searchLocalCatalog('Constellation Software', emptyHeld);
+    expect(byCsu[0].symbol).toBe('CSU.TO');
+    expect(byCsu[0].isTsx).toBe(true);
+
+    const byRy = searchLocalCatalog('RY', emptyHeld);
+    expect(byRy.map((s) => s.symbol)).toContain('RY');
+    expect(byRy.map((s) => s.symbol)).toContain('RY.TO');
+  });
+
+  it('never collides Canadian .TO symbols with US tickers when resolving logos', () => {
+    // T.TO = TELUS (must resolve via TU or T.TO, NEVER AT&T "/T.png")
+    const telusLogos = getLogoCandidates('T.TO').map((c) => c.url);
+    expect(telusLogos.some((u) => u.endsWith('/TU.png'))).toBe(true);
+    expect(telusLogos.some((u) => u.includes('T.TO'))).toBe(true);
+    expect(telusLogos.some((u) => u.endsWith('/T.png'))).toBe(false);
+
+    // L.TO = Loblaw (must resolve via L.TO, NEVER Loews "/L.png")
+    const loblawLogos = getLogoCandidates('L.TO').map((c) => c.url);
+    expect(loblawLogos.every((u) => u.includes('L.TO'))).toBe(true);
+    expect(loblawLogos.some((u) => u.endsWith('/L.png'))).toBe(false);
   });
 
   it('ranks exact ticker and prefix matches first, including dotted class shares (BRK.B -> BRK-B)', () => {

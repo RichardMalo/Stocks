@@ -24,6 +24,8 @@ export type ChartRange = '1d' | '5d' | '1mo' | '3mo' | '6mo' | 'ytd' | '1y' | '3
 
 export type ChartStyle = 'line' | 'area' | 'candle';
 
+export type DisplayCurrency = 'USD' | 'CAD';
+
 export interface StockCatalogEntry {
   symbol: string;
   name: string;
@@ -31,8 +33,12 @@ export interface StockCatalogEntry {
   industry: string;
   country: string;
   exchange?: string;
+  currency: 'USD' | 'CAD';
   isSp500: boolean;
+  isTsx?: boolean;
   isEtf?: boolean;
+  /** Paired US/CA ticker for dual-listed North American companies (e.g. T.TO <-> TU) */
+  dualSymbol?: string;
 }
 
 export type AssetType = 'Stock' | 'ETF' | 'ADR' | 'Fund';
@@ -42,8 +48,9 @@ export interface PortfolioHolding {
   symbol: string;
   name: string;
   assetType: AssetType;
+  currency: string;
   shares: number;
-  /** Optional average cost per share; null if user tracks value without cost basis */
+  /** Optional average cost per share (in the stock's native trading currency); null if user tracks value without cost basis */
   avgCost: number | null;
   sector: string;
   industry: string;
@@ -183,14 +190,21 @@ export interface PeBubbleStyle {
 export interface HoldingValuation {
   holding: PortfolioHolding;
   quote: StockQuote | null;
+  nativeCurrency: string;
+  /** FX multiplier from nativeCurrency -> displayCurrency */
+  fxRateToDisplay: number;
   price: number;
   priceSource: 'live' | 'cached' | 'manual' | 'none';
   dayChange: number;
   dayChangePercent: number;
   dayGainLoss: number;
+  dayGainLossDisplay: number;
   marketValue: number;
+  marketValueDisplay: number;
   bookCost: number | null;
+  bookCostDisplay: number | null;
   unrealizedGainLoss: number | null;
+  unrealizedGainLossDisplay: number | null;
   unrealizedGainLossPct: number | null;
   weightPct: number;
   trailingPE: number | null;
@@ -206,6 +220,9 @@ export interface SectorAllocation {
 
 export interface PortfolioSummary {
   rows: HoldingValuation[];
+  displayCurrency: DisplayCurrency;
+  usdToCadRate: number;
+  hasMixedCurrencies: boolean;
   totalMarketValue: number;
   totalBookCost: number;
   hasAnyBookCost: boolean;
@@ -229,8 +246,11 @@ export interface SearchSuggestion {
   industry: string;
   country: string;
   exchange?: string;
+  currency?: string;
   isSp500: boolean;
+  isTsx?: boolean;
   isEtf?: boolean;
+  dualSymbol?: string;
   source: 'catalog' | 'yahoo';
   inPortfolio: boolean;
 }
