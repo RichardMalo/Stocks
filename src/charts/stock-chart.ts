@@ -101,11 +101,13 @@ export class StockChartInstance {
       this.resizeObserver.disconnect();
       this.resizeObserver = null;
     }
+    this.canvas.removeEventListener('pointerdown', this.onPointerMove);
     this.canvas.removeEventListener('pointermove', this.onPointerMove);
     this.canvas.removeEventListener('pointerleave', this.onPointerLeave);
   }
 
   private bindEvents(): void {
+    this.canvas.addEventListener('pointerdown', this.onPointerMove);
     this.canvas.addEventListener('pointermove', this.onPointerMove);
     this.canvas.addEventListener('pointerleave', this.onPointerLeave);
     if (typeof ResizeObserver !== 'undefined') {
@@ -115,13 +117,14 @@ export class StockChartInstance {
   }
 
   private getPlotGeometry() {
-    const padLeft = 10;
-    const padRight = 64;
+    const isNarrow = this.width < 420;
+    const padLeft = isNarrow ? 6 : 10;
+    const padRight = isNarrow ? 52 : 64;
     const padTop = 14;
     const padBottom = 26;
     const plotW = Math.max(40, this.width - padLeft - padRight);
     const totalPlotH = Math.max(80, this.height - padTop - padBottom);
-    const volGap = 16;
+    const volGap = 14;
     const volH = Math.round(totalPlotH * 0.21);
     const priceH = Math.max(40, totalPlotH - volH - volGap);
     const priceTop = padTop;
@@ -170,8 +173,8 @@ export class StockChartInstance {
 
   private render(): void {
     const rect = this.container.getBoundingClientRect();
-    const w = Math.max(240, Math.floor(rect.width || this.container.clientWidth || 540));
-    const h = Math.max(220, Math.floor(rect.height || 280));
+    const w = Math.max(220, Math.floor(rect.width || this.container.clientWidth || 540));
+    const h = Math.max(190, Math.floor(rect.height || 280));
     this.width = w;
     this.height = h;
 
@@ -448,17 +451,19 @@ export class StockChartInstance {
       // Top-left floating hover pill inside plot
       const baseline = firstClose;
       const diffPct = baseline > 0 ? ((pt.close - baseline) / baseline) * 100 : 0;
-      const hoverSummary = `${formatHoverDate(pt.time, series.range)}  ·  ${formatPrice(pt.close, series.currency)} (${formatSignedPercent(diffPct)})`;
-      ctx.font = font(11, 600);
-      const boxW = ctx.measureText(hoverSummary).width + 16;
+      const isNarrow = this.width < 420;
+      const hoverSummary = `${formatHoverDate(pt.time, series.range)} · ${formatPrice(pt.close, series.currency)} (${formatSignedPercent(diffPct)})`;
+      ctx.font = font(isNarrow ? 10 : 11, 600);
+      const maxPillW = Math.max(120, g.plotW - 8);
+      const boxW = Math.min(maxPillW, ctx.measureText(hoverSummary).width + 14);
       const boxX = Math.max(g.padLeft + 4, Math.min(g.padLeft + g.plotW - boxW - 4, hx - boxW / 2));
-      drawRoundedRect(ctx, boxX, g.priceTop + 2, boxW, 22, 6);
+      drawRoundedRect(ctx, boxX, g.priceTop + 2, boxW, 21, 6);
       ctx.fillStyle = colors.pillBg;
       ctx.fill();
       ctx.fillStyle = colors.pillText;
       ctx.textAlign = 'left';
       ctx.textBaseline = 'middle';
-      ctx.fillText(hoverSummary, boxX + 8, g.priceTop + 13.5);
+      ctx.fillText(hoverSummary, boxX + 7, g.priceTop + 12.5, boxW - 14);
     }
   }
 }

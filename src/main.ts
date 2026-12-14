@@ -523,7 +523,7 @@ function switchScreen(mode: ScreenMode, prefillSymbol?: string, preferredPosMode
     renderDeskList();
     if (prefillSymbol) {
       selectStockForComposer(prefillSymbol, preferredPosMode);
-    } else {
+    } else if (!window.matchMedia('(max-width: 760px)').matches) {
       window.setTimeout(() => $('in-stock-search').focus(), 40);
     }
   } else {
@@ -795,6 +795,19 @@ function renderAllocationRibbon(summary: PortfolioSummary): void {
     .join('');
 }
 
+const MOBILE_SORT_LABELS: Record<SortColumn, string> = {
+  marketValue: 'Mkt Value',
+  gainLoss: 'Gain / Loss',
+  gainLossPct: 'Return %',
+  price: 'Price',
+  pe: 'P/E Ratio',
+  weight: '% Portfolio',
+  shares: 'Quantity',
+  avgCost: 'Avg Cost',
+  bookCost: 'Book Cost',
+  symbol: 'Name (A–Z)'
+};
+
 function updateSortHeaders(): void {
   document.querySelectorAll<HTMLButtonElement>('.sort-btn').forEach((btn) => {
     const col = btn.dataset.sort as SortColumn;
@@ -805,6 +818,26 @@ function updateSortHeaders(): void {
       arrow.textContent = isSorted ? (state.sortDir === 'asc' ? '▲' : '▼') : '⇅';
     }
   });
+
+  const currentLbl = document.getElementById('mobile-sort-current');
+  if (currentLbl) {
+    currentLbl.textContent = MOBILE_SORT_LABELS[state.sortBy] ?? 'Mkt Value';
+  }
+  document.querySelectorAll<HTMLButtonElement>('[data-mobile-sort]').forEach((opt) => {
+    const active = opt.dataset.mobileSort === state.sortBy;
+    opt.classList.toggle('active', active);
+    opt.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+  const dirIcon = document.getElementById('mobile-sort-dir-icon');
+  if (dirIcon) {
+    dirIcon.textContent = state.sortDir === 'asc' ? '▲' : '▼';
+  }
+  const dirBtn = document.getElementById('btn-mobile-sort-dir');
+  if (dirBtn) {
+    const label = state.sortDir === 'asc' ? 'Ascending (low to high)' : 'Descending (high to low)';
+    dirBtn.title = label;
+    dirBtn.setAttribute('aria-label', `Sort direction: ${label}. Click to toggle.`);
+  }
 }
 
 function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean): void {
@@ -822,9 +855,18 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
     );
   });
 
+  const countEl = document.getElementById('mobile-sort-count');
+  if (countEl) {
+    const total = summary.rows.length;
+    countEl.textContent =
+      filtered.length === total
+        ? `${total} ${total === 1 ? 'Holding' : 'Holdings'}`
+        : `${filtered.length} of ${total} Holdings`;
+  }
+
   if (filtered.length === 0) {
     destroyExpandedChart();
-    tbody.innerHTML = `<tr><td colspan="9" style="text-align:center;padding:28px;color:var(--muted);font-size:0.84rem;">No tracked holdings match your current filter.</td></tr>`;
+    tbody.innerHTML = `<tr class="empty-filter-row"><td colspan="9" style="text-align:center;padding:28px;color:var(--muted);font-size:0.84rem;">No tracked holdings match your current filter.</td></tr>`;
     return;
   }
 
@@ -892,21 +934,21 @@ function renderHoldingsTable(summary: PortfolioSummary, flashPriceTicks: boolean
             </div>
           </div>
         </td>
-        <td class="col-pe">
+        <td class="col-pe" data-label="Valuation">
           <span class="pe-bubble" title="${escapeHtml(pe.tooltip)}" style="background:${pe.bgColor};border-color:${pe.borderColor};color:${pe.textColor}">${escapeHtml(pe.label)}</span>
         </td>
-        <td class="col-qty num">${formatShares(row.holding.shares)}</td>
-        <td class="col-price num">
+        <td class="col-qty num" data-label="Qty">${formatShares(row.holding.shares)}</td>
+        <td class="col-price num" data-label="Price">
           <div class="price-stack">
             <span class="price-main">${formatPrice(row.price, currency)}</span>
             <span class="price-sub ${dayCls}">${row.quote ? formatSignedPercent(row.dayChangePercent) : row.priceSource === 'manual' ? 'Manual' : '—'}</span>
           </div>
         </td>
-        <td class="col-avg num hide-sm">${formatAvgCost(row.holding.avgCost, currency)}</td>
-        <td class="col-mkt num val-strong" ${convertedHint}>${formatMoney(row.marketValue, currency)}</td>
-        <td class="col-book num hide-md">${row.bookCost !== null ? formatMoney(row.bookCost, currency) : '<span class="val-muted">—</span>'}</td>
-        <td class="col-gl num">${glHtml}</td>
-        <td class="col-weight num hide-sm">
+        <td class="col-avg num hide-sm" data-label="Avg Cost">${formatAvgCost(row.holding.avgCost, currency)}</td>
+        <td class="col-mkt num val-strong" data-label="Mkt Value" ${convertedHint}>${formatMoney(row.marketValue, currency)}</td>
+        <td class="col-book num hide-md" data-label="Book Cost">${row.bookCost !== null ? formatMoney(row.bookCost, currency) : '<span class="val-muted">—</span>'}</td>
+        <td class="col-gl num" data-label="Gain / Loss">${glHtml}</td>
+        <td class="col-weight num hide-sm" data-label="Weight">
           <div class="weight-cell">
             <span>${formatPercent(row.weightPct, 2)}</span>
             <span class="weight-bar-track" aria-hidden="true">
@@ -1844,7 +1886,7 @@ function bindEvents(): void {
     renderPortfolioScreen();
   });
 
-  // Sortable Table Headers
+  // Sortable Table Headers (Desktop) & Mobile Sort Bar
   document.querySelectorAll<HTMLButtonElement>('.sort-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       const col = btn.dataset.sort as SortColumn;
@@ -1857,6 +1899,54 @@ function bindEvents(): void {
       saveUiPrefs();
       renderPortfolioScreen();
     });
+  });
+
+  const mobileSortWrap = $('mobile-sort-menu-wrap');
+  const mobileSortBtn = $('btn-mobile-sort');
+  const mobileSortPopover = $('mobile-sort-popover');
+
+  const setMobileSortOpen = (open: boolean) => {
+    mobileSortWrap.classList.toggle('is-open', open);
+    mobileSortPopover.hidden = !open;
+    mobileSortBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+  };
+
+  mobileSortBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setMobileSortOpen(mobileSortPopover.hidden);
+  });
+
+  mobileSortPopover.addEventListener('click', (e) => {
+    const opt = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-mobile-sort]');
+    if (!opt || !opt.dataset.mobileSort) return;
+    const col = opt.dataset.mobileSort as SortColumn;
+    if (state.sortBy === col) {
+      state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+    } else {
+      state.sortBy = col;
+      state.sortDir = col === 'symbol' ? 'asc' : 'desc';
+    }
+    setMobileSortOpen(false);
+    saveUiPrefs();
+    renderPortfolioScreen();
+  });
+
+  document.addEventListener('click', (e) => {
+    if (!mobileSortWrap.contains(e.target as Node)) {
+      setMobileSortOpen(false);
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      setMobileSortOpen(false);
+    }
+  });
+
+  $('btn-mobile-sort-dir').addEventListener('click', () => {
+    state.sortDir = state.sortDir === 'asc' ? 'desc' : 'asc';
+    saveUiPrefs();
+    renderPortfolioScreen();
   });
 
   // Holdings Table Row Click (Expand/Collapse) & Expanded Drawer Controls
