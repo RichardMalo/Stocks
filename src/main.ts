@@ -143,6 +143,7 @@ interface AppState {
   countdown: number;
   isRefreshing: boolean;
   lastUpdatedAt: number | null;
+  lastFeedSource: string;
   lastFeedError: string | null;
   // Screen 2 (Composer) state
   selectedSuggestion: SearchSuggestion | null;
@@ -178,6 +179,7 @@ const state: AppState = {
   countdown: AUTO_REFRESH_SECONDS,
   isRefreshing: false,
   lastUpdatedAt: null,
+  lastFeedSource: '',
   lastFeedError: null,
   selectedSuggestion: null,
   selectedQuote: null,
@@ -544,7 +546,7 @@ function updateFeedStatusUI(): void {
 
   if (state.isRefreshing) {
     dot.classList.add('is-syncing');
-    txt.textContent = 'Refreshing live Yahoo Finance quotes…';
+    txt.textContent = 'Refreshing live market quotes…';
   } else if (state.lastFeedError) {
     dot.classList.add('is-warn');
     txt.textContent = state.lastUpdatedAt
@@ -552,9 +554,10 @@ function updateFeedStatusUI(): void {
       : state.lastFeedError;
   } else if (state.lastUpdatedAt) {
     dot.classList.add('is-live');
-    txt.textContent = `Live · Yahoo Finance · ${formatTimeShort(state.lastUpdatedAt)}`;
+    const provider = state.lastFeedSource.startsWith('yahoo') ? 'Yahoo Finance' : 'Live Market Feed';
+    txt.textContent = `Live · ${provider} · ${formatTimeShort(state.lastUpdatedAt)}`;
   } else if (state.holdings.length === 0) {
-    txt.textContent = 'Yahoo Finance Ready';
+    txt.textContent = 'Live Market Feed Ready';
   } else {
     txt.textContent = 'Awaiting live quote…';
   }
@@ -630,6 +633,7 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
     }
 
     state.lastUpdatedAt = res.timestamp;
+    state.lastFeedSource = res.source;
     state.lastFeedError = null;
     state.countdown = AUTO_REFRESH_SECONDS;
     const stockQuoteCount = res.quotes.filter((q) => q.symbol.toUpperCase() !== FX_SYMBOL_USDCAD).length;
@@ -1112,7 +1116,7 @@ function renderExpandedDrawerRowHtml(row: HoldingValuation): string {
     </div>
     ${analystHtml}
     <div class="quote-timestamp">
-      ${q?.marketTime ? `As of ${formatMarketTimestamp(q.marketTime)} · Yahoo Finance` : 'Yahoo Finance Live Feed'}
+      ${q?.marketTime ? `As of ${formatMarketTimestamp(q.marketTime)} · ${state.lastFeedSource.startsWith('yahoo') ? 'Yahoo Finance' : 'Live Market Data'}` : 'Live Market Data'}
     </div>
   `;
 

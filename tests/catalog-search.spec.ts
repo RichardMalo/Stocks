@@ -4,7 +4,7 @@ import {
   mergeSearchSuggestions,
   searchLocalCatalog
 } from '../src/core/catalog-search.js';
-import { getLogoCandidates } from '../src/core/market-api.js';
+import { getLogoCandidates, toCnbcChartSymbol, toTradingViewName } from '../src/core/market-api.js';
 import { CANADIAN_COUNT, SP500_COUNT, STOCK_CATALOG, TSX_COUNT } from '../src/data/stock-catalog.js';
 
 describe('North American (US S&P 500 + Canadian TSX) Catalog & Pre-Fill Search', () => {
@@ -52,6 +52,30 @@ describe('North American (US S&P 500 + Canadian TSX) Catalog & Pre-Fill Search',
     const loblawLogos = getLogoCandidates('L.TO').map((c) => c.url);
     expect(loblawLogos.every((u) => u.includes('L.TO'))).toBe(true);
     expect(loblawLogos.some((u) => u.endsWith('/L.png'))).toBe(false);
+  });
+
+  it('maps North American US & Canadian tickers accurately for direct CORS feeds', () => {
+    expect(toTradingViewName('T.TO')).toEqual({
+      market: 'canada',
+      tvName: 'T',
+      preferredExchanges: ['TSX', 'NEO', 'TSXV']
+    });
+    expect(toTradingViewName('RCI-B.TO').tvName).toBe('RCI.B');
+    expect(toTradingViewName('TOI.V')).toEqual({
+      market: 'canada',
+      tvName: 'TOI',
+      preferredExchanges: ['TSXV', 'TSX', 'NEO']
+    });
+    expect(toTradingViewName('BRK-B')).toEqual({
+      market: 'america',
+      tvName: 'BRK.B',
+      preferredExchanges: ['NASDAQ', 'NYSE', 'AMEX', 'CBOE', 'OTC']
+    });
+
+    expect(toCnbcChartSymbol('T.TO')).toBe('T-CA');
+    expect(toCnbcChartSymbol('RCI-B.TO')).toBe('RCI.B-CA');
+    expect(toCnbcChartSymbol('BRK-B')).toBe('BRK.B');
+    expect(toCnbcChartSymbol('AAPL')).toBe('AAPL');
   });
 
   it('ranks exact ticker and prefix matches first, including dotted class shares (BRK.B -> BRK-B)', () => {

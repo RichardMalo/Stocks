@@ -29,9 +29,9 @@ Built in the exact **Prada-Grade Atelier Design System** of **True Mortgage Math
   - Clicking any stock row opens a downward detail drawer pulling live Yahoo Finance data on demand:
   - Zero-dependency HiDPI HTML5 Canvas chart with **Line**, **Area**, and **OHLC Candlestick** modes, synchronized **Volume histogram**, optional **Avg Cost** reference line, `1D` through `MAX` timeframes, and interactive crosshair OHLCV scrubbing.
   - Tabbed **Quote** (Bid/Ask, Open/Prev Close, Volume vs Avg, Day & 52-Week range bars, Market Cap, tri-color Analyst Consensus meter & Mean Price Target) and **Fundamentals** (P/E Spectrum, Forward P/E, PEG, EPS, P/B, Dividend Yield, Beta, Margins, ROE, Revenue Growth, Company Overview).
-- **Live Prices with Manual & Auto 30s Refresh**
-  - Built-in Vite server proxy (`/api/market/*`) connects cleanly to Yahoo Finance (`v7/quote`, `v8/chart`, `v10/quoteSummary`, `v1/search`) with automatic session cookie/crumb handling in both `npm run dev` and `npm run preview`.
-  - Includes `worker/yahoo-proxy.js` — a zero-dependency Cloudflare Worker ready to deploy on Cloudflare's free tier (100,000 req/day) so live Yahoo Finance quotes also work seamlessly on static GitHub Pages (`Data Source` setting or `VITE_MARKET_API_BASE`).
+- **Live Prices with Manual & Auto 30s Refresh — Works Out-of-the-Box on GitHub Pages!**
+  - On static hosting (like GitHub Pages), automatically uses native browser CORS feeds (TradingView US, Canada & Forex scanners + CNBC Harmony OHLCV charts) with **zero API keys and zero backend setup**.
+  - In local Vite development (`npm run dev` / `npm run preview`) or when paired with the optional `worker/yahoo-proxy.js` Cloudflare Worker, seamlessly uses Yahoo Finance (`v7/quote`, `v8/chart`, `v10/quoteSummary`, `v1/search`) with automatic fallback to the direct CORS feeds.
 - **Full MTG5 Atelier Parity**
   - 5-Scale Luminance Tone Selector (`1 · Alabaster`, `2 · Pietra`, `3 · Argilla`, `4 · Graphite`, `5 · Obsidian`) synced via shared `localStorage` keys.
   - Atelier Suite Switcher, Wide Studio Layout toggle, private URL hash sharing, CSV export, and `@media print` executive statement mode.
