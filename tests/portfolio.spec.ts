@@ -1,14 +1,20 @@
 import { describe, expect, it } from 'vitest';
 import {
   computePortfolioSummary,
+  createPortfolioTab,
   decodePortfolioHash,
+  decodeSharedHash,
   deserializeHoldings,
+  deserializeWorkspace,
   encodePortfolioHash,
+  encodeWorkspaceHash,
   exportPortfolioCsv,
+  formatPortfolioShareText,
   mutateHoldings,
-  serializeHoldings
+  serializeHoldings,
+  serializeWorkspace
 } from '../src/core/portfolio.js';
-import type { PortfolioHolding, StockQuote } from '../src/core/types.js';
+import type { PortfolioHolding, PortfolioWorkspace, StockQuote } from '../src/core/types.js';
 
 function makeQuote(
   symbol: string,
@@ -247,5 +253,130 @@ describe('Portfolio Position Math & Valuation', () => {
       usdToCadRate: 1.4
     });
     expect(inCad.totalMarketValue).toBeCloseTo(2800, 2);
+  });
+
+  it('serializes and restores continuously saved multi-tab workspaces (1, 2, 3, 4, 5...)', () => {
+    const t1 = createPortfolioTab({
+      id: 'pt-1',
+      name: '',
+      displayCurrency: 'USD',
+      holdings: mutateHoldings([], { symbol: 'AAPL', shares: 10, avgCost: 210, mode: 'add' }).holdings
+    });
+    const t2 = createPortfolioTab({
+      id: 'pt-2',
+      name: 'TFSA',
+      displayCurrency: 'CAD',
+      holdings: mutateHoldings([], { symbol: 'RY.TO', shares: 25, avgCost: 150, mode: 'add' }).holdings
+    });
+    const t3 = createPortfolioTab({ id: 'pt-3', name: '', displayCurrency: 'USD', holdings: [] });
+
+    const ws: PortfolioWorkspace = {
+      version: 1,
+      activeTabId: 'pt-2',
+      tabs: [t1, t2, t3]
+    };
+
+    const raw = serializeWorkspace(ws);
+    const restored = deserializeWorkspace(raw);
+    expect(restored).not.toBeNull();
+    expect(restored!.activeTabId).toBe('pt-2');
+    expect(restored!.tabs).toHaveLength(3);
+    expect(restored!.tabs[0].holdings[0].symbol).toBe('AAPL');
+    expect(restored!.tabs[1].name).toBe('TFSA');
+    expect(restored!.tabs[1].displayCurrency).toBe('CAD');
+    expect(restored!.tabs[1].holdings[0].symbol).toBe('RY.TO');
+    expect(restored!.tabs[2].holdings).toHaveLength(0);
+  });
+
+  it('encodes and decodes single-tab share links across Full, Hide Cost, and Tickers Only modes', () => {
+    const holdings = mutateHoldings([], { symbol: 'RY.TO', shares: 40, avgCost: 145.5, mode: 'add' }).holdings;
+
+    const fullHash = encodePortfolioHash(holdings, {
+      name: 'Canada Core',
+      displayCurrency: 'CAD',
+      privacyMode: 'full'
+    });
+    const fullDecoded = decodeSharedHash(fullHash);
+    expect(fullDecoded).not.toBeNull();
+    expect(fullDecoded!.kind).toBe('single');
+    expect(fullDecoded!.privacyMode).toBe('full');
+    expect(fullDecoded!.tabs[0].name).toBe('Canada Core');
+    expect(fullDecoded!.tabs[0].displayCurrency).toBe('CAD');
+    expect(fullDecoded!.tabs[0].holdings[0]).toMatchObject({ symbol: 'RY.TO', shares: 40, avgCost: 145.5 });
+
+    const noCostHash = encodePortfolioHash(holdings, { privacyMode: 'noCost' });
+    const noCostDecoded = decodeSharedHash(noCostHash);
+    expect(noCostDecoded!.privacyMode).toBe('noCost');
+    expect(noCostDecoded!.tabs[0].holdings[0].shares).toBe(40);
+    expect(noCostDecoded!.tabs[0].holdings[0].avgCost).toBeNull();
+
+    const tickersHash = encodePortfolioHash(holdings, { privacyMode: 'tickersOnly' });
+    const tickersDecoded = decodeSharedHash(tickersHash);
+    expect(tickersDecoded!.privacyMode).toBe('tickersOnly');
+    expect(tickersDecoded!.tabs[0].holdings[0].shares).toBe(1);
+    expect(tickersDecoded!.tabs[0].holdings[0].avgCost).toBeNull();
+  });
+
+  it('encodes and decodes multi-tab workspace share links safely with special characters', () => {
+    const tabs = [
+      createPortfolioTab({
+        name: 'US Tech | Growth ~1',
+        displayCurrency: 'USD',
+        holdings: mutateHoldings([], { symbol: 'NVDA', shares: 30, avgCost: 115, mode: 'add' }).holdings
+      }),
+      createPortfolioTab({
+        name: 'TFSA & Divs',
+        displayCurrency: 'CAD',
+        holdings: mutateHoldings([], { symbol: 'ENB.TO', shares: 100, avgCost: 50, mode: 'add' }).holdings
+      }),
+      createPortfolioTab({ name: 'Empty', displayCurrency: 'USD', holdings: [] })
+    ];
+
+    const hash = encodeWorkspaceHash(tabs, 'full');
+    expect(hash.startsWith('#ws=1&t=')).toBe(true);
+    const decoded = decodeSharedHash(hash);
+    expect(decoded).not.toBeNull();
+    expect(decoded!.kind).toBe('workspace');
+    expect(decoded!.tabs).toHaveLength(2);
+    expect(decoded!.tabs[0].name).toBe('US Tech | Growth ~1');
+    expect(decoded!.tabs[0].holdings[0].symbol).toBe('NVDA');
+    expect(decoded!.tabs[1].name).toBe('TFSA & Divs');
+    expect(decoded!.tabs[1].displayCurrency).toBe('CAD');
+    expect(decoded!.tabs[1].holdings[0].symbol).toBe('ENB.TO');
+  });
+
+  it('formats shareable summary text while respecting privacy modes', () => {
+    const holdings = mutateHoldings([], { symbol: 'AAPL', shares: 10, avgCost: 200, mode: 'add' }).holdings;
+    const quotes = new Map<string, StockQuote>([['AAPL', makeQuote('AAPL', 250, 28)]]);
+    const summary = computePortfolioSummary(holdings, quotes, {
+      isDark: false,
+      sortBy: 'marketValue',
+      sortDir: 'desc'
+    });
+
+    const fullText = formatPortfolioShareText(summary, {
+      portfolioLabel: 'Portfolio 1',
+      shareUrl: 'https://example.com/#p=AAPL:10:200',
+      privacyMode: 'full'
+    });
+    expect(fullText).toContain('$2,500.00');
+    expect(fullText).toContain('Return +25.00%');
+
+    const noCostText = formatPortfolioShareText(summary, {
+      portfolioLabel: 'Portfolio 1',
+      shareUrl: 'https://example.com/#p=AAPL:10&m=n',
+      privacyMode: 'noCost'
+    });
+    expect(noCostText).toContain('$2,500.00');
+    expect(noCostText).not.toContain('Return');
+
+    const tickersText = formatPortfolioShareText(summary, {
+      portfolioLabel: 'Watchlist',
+      shareUrl: 'https://example.com/#p=AAPL:1&m=t',
+      privacyMode: 'tickersOnly'
+    });
+    expect(tickersText).toContain('AAPL');
+    expect(tickersText).not.toContain('$2,500.00');
+    expect(tickersText).not.toContain('10 sh');
   });
 });

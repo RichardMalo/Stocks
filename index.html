@@ -164,7 +164,7 @@
           <span class="btn-text">Refresh</span>
         </button>
 
-        <button id="btn-share" class="btn-header" type="button" title="Copy private portfolio link" aria-label="Share portfolio link">
+        <button id="btn-share" class="btn-header" type="button" title="Share portfolio link or summary" aria-label="Share portfolio">
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
             <polyline points="16 6 12 2 8 6" />
@@ -322,6 +322,124 @@
 
     <main class="shell">
       <div id="sr-summary" class="sr-only" role="status" aria-live="polite" aria-atomic="true"></div>
+
+      <!-- ================= CONTINUOUSLY SAVABLE PORTFOLIO TABS BAR ================= -->
+      <section class="portfolio-tabs-bar" id="portfolio-tabs-bar" aria-label="Saved stock portfolios">
+        <div class="portfolio-tabs-main">
+          <div class="portfolio-tabs-head">
+            <span class="portfolio-tabs-eye">Portfolios</span>
+            <span class="autosave-pill" id="tab-save-indicator" title="All portfolio tabs auto-save continuously in this browser">
+              <span class="autosave-dot" aria-hidden="true"></span>
+              <span class="autosave-text" id="tab-save-text">Auto-saved</span>
+            </span>
+          </div>
+
+          <div class="portfolio-tabs-strip" id="portfolio-tabs-list" role="tablist" aria-label="Portfolio tabs"></div>
+
+          <div class="portfolio-tab-actions">
+            <button
+              type="button"
+              class="ptab-action-btn"
+              id="btn-tab-rename"
+              title="Rename active portfolio tab"
+              aria-label="Rename active portfolio tab"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9" />
+                <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4L16.5 3.5z" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="ptab-action-btn"
+              id="btn-tab-duplicate"
+              title="Duplicate active portfolio to a new tab"
+              aria-label="Duplicate active portfolio to a new tab"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="ptab-action-btn is-danger"
+              id="btn-tab-delete"
+              title="Delete active portfolio tab"
+              aria-label="Delete active portfolio tab"
+              hidden
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <polyline points="3 6 5 6 21 6" />
+                <path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6" />
+                <path d="M10 11v6" />
+                <path d="M14 11v6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="ptab-share-btn"
+              id="btn-tab-share"
+              title="Share this portfolio via link or text summary"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                <polyline points="16 6 12 2 8 6" />
+                <line x1="12" y1="2" x2="12" y2="15" />
+              </svg>
+              <span>Share</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Inline Rename Bar -->
+        <form class="ptab-inline-bar" id="tab-rename-row" hidden>
+          <label class="ptab-inline-label" for="in-tab-rename" id="label-tab-rename">Rename Tab 1</label>
+          <div class="input-wrap compact-wrap grow">
+            <input
+              id="in-tab-rename"
+              type="text"
+              maxlength="32"
+              placeholder="Optional name (leave blank for 1, 2, 3…)"
+              autocomplete="off"
+            />
+          </div>
+          <div class="ptab-inline-actions">
+            <button type="submit" class="btn-accent-sm">Save</button>
+            <button type="button" class="btn-subtle" id="btn-tab-rename-cancel">Cancel</button>
+          </div>
+        </form>
+
+        <!-- Inline Delete Confirm Bar -->
+        <div class="ptab-inline-bar is-danger" id="tab-delete-row" hidden>
+          <span class="ptab-inline-label" id="tab-delete-prompt">Delete Portfolio 2?</span>
+          <div class="ptab-inline-actions">
+            <button type="button" class="btn-danger-sm" id="btn-tab-delete-confirm">Delete Tab</button>
+            <button type="button" class="btn-subtle" id="btn-tab-delete-cancel">Cancel</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- ================= SHARED PORTFOLIO PREVIEW BANNER ================= -->
+      <section class="shared-banner" id="shared-preview-banner" aria-label="Shared portfolio preview" hidden>
+        <div class="shared-banner-top">
+          <div class="shared-banner-copy">
+            <div class="shared-banner-badges">
+              <span class="shared-badge">Shared Link</span>
+              <span class="shared-privacy-badge" id="shared-privacy-badge" hidden>Cost Basis Hidden</span>
+            </div>
+            <div class="shared-banner-title" id="shared-banner-title">Shared Portfolio</div>
+            <div class="shared-banner-sub" id="shared-banner-sub">
+              Previewing a shared portfolio. Your saved tabs remain untouched until you save it.
+            </div>
+          </div>
+          <div class="shared-banner-actions">
+            <button type="button" class="btn-accent-sm" id="btn-shared-save">+ Save to New Tab</button>
+            <button type="button" class="btn-subtle" id="btn-shared-dismiss">Exit Preview</button>
+          </div>
+        </div>
+        <div class="shared-preview-tabs" id="shared-preview-tabs" hidden></div>
+      </section>
 
       <!-- =================================================================
            SCREEN 1: PORTFOLIO TRACKER & EXPANDABLE STOCK INTELLIGENCE
@@ -746,6 +864,102 @@
         </p>
       </footer>
     </main>
+
+    <!-- ================= ATELIER SHARE PORTFOLIO MODAL ================= -->
+    <div class="share-modal-backdrop" id="share-modal-backdrop" hidden>
+      <div
+        class="share-modal"
+        id="share-modal"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="share-modal-title"
+      >
+        <div class="share-modal-head">
+          <div>
+            <div class="composer-eye">Share Portfolio</div>
+            <h2 class="share-modal-title" id="share-modal-title">Portfolio 1</h2>
+          </div>
+          <button
+            type="button"
+            class="desk-icon-btn"
+            id="btn-share-close"
+            aria-label="Close share dialog"
+            title="Close"
+          >
+            ×
+          </button>
+        </div>
+
+        <div class="share-modal-body">
+          <!-- Scope Switcher (only visible when >1 non-empty tab exists) -->
+          <div class="field" id="share-scope-field" hidden>
+            <label>What to share</label>
+            <div class="segmented segmented-2" role="radiogroup" aria-label="Share scope">
+              <button type="button" class="seg-btn active" data-share-scope="current" role="radio" aria-checked="true" id="btn-share-scope-current">
+                Active Tab
+              </button>
+              <button type="button" class="seg-btn" data-share-scope="all" role="radio" aria-checked="false" id="btn-share-scope-all">
+                All Saved Tabs
+              </button>
+            </div>
+          </div>
+
+          <!-- Privacy Controls -->
+          <div class="field">
+            <label>Privacy level</label>
+            <div class="segmented segmented-3" role="radiogroup" aria-label="Share privacy mode">
+              <button type="button" class="seg-btn active" data-share-privacy="full" role="radio" aria-checked="true">
+                Full Details
+              </button>
+              <button type="button" class="seg-btn" data-share-privacy="noCost" role="radio" aria-checked="false">
+                Hide Cost
+              </button>
+              <button type="button" class="seg-btn" data-share-privacy="tickersOnly" role="radio" aria-checked="false">
+                Tickers Only
+              </button>
+            </div>
+            <div class="share-privacy-desc" id="share-privacy-desc">
+              Shares tickers, share counts, and average cost basis so recipients see live value and returns.
+            </div>
+          </div>
+
+          <!-- Shareable URL Field -->
+          <div class="field">
+            <label for="in-share-url">Private shareable link</label>
+            <div class="share-url-row">
+              <div class="input-wrap compact-wrap grow">
+                <input id="in-share-url" type="text" readonly aria-label="Shareable portfolio URL" />
+              </div>
+              <button type="button" class="btn-accent-sm share-copy-btn" id="btn-share-copy-link">
+                Copy Link
+              </button>
+            </div>
+            <div class="share-url-meta" id="share-url-meta">
+              100% client-side link — opens with live quotes and never overwrites the recipient's saved tabs.
+            </div>
+          </div>
+
+          <!-- Quick Share Actions -->
+          <div class="share-actions-row">
+            <button type="button" class="btn-primary share-action-grow" id="btn-share-native" hidden>
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8" />
+                <polyline points="16 6 12 2 8 6" />
+                <line x1="12" y1="2" x2="12" y2="15" />
+              </svg>
+              <span>Share via Device…</span>
+            </button>
+            <button type="button" class="btn-secondary share-action-grow" id="btn-share-copy-text">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
+                <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+              </svg>
+              <span>Copy Summary Text</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Floating Toast Notification -->
     <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>

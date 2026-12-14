@@ -9,8 +9,11 @@ import type {
   HoldingValuation,
   PortfolioHolding,
   PortfolioSummary,
+  PortfolioTab,
   ScreenMode,
   SearchSuggestion,
+  SharedPortfolioPayload,
+  SharePrivacyMode,
   SortColumn,
   SortDirection,
   StockChartSeries,
@@ -19,18 +22,21 @@ import type {
   ThemeLevel
 } from './core/types.js';
 import {
-  HOLDINGS_STORAGE_KEY,
+  PORTFOLIOS_STORAGE_KEY,
   computePortfolioSummary,
+  createPortfolioTab,
   createSamplePortfolio,
-  decodePortfolioHash,
+  decodeSharedHash,
   encodePortfolioHash,
+  encodeWorkspaceHash,
   exportPortfolioCsv,
+  formatPortfolioShareText,
   inferAssetType,
   inferCurrency,
-  loadHoldingsFromStorage,
+  loadWorkspaceFromStorage,
   mutateHoldings,
   removeHolding,
-  saveHoldingsToStorage,
+  saveWorkspaceToStorage,
   type PositionActionMode
 } from './core/portfolio.js';
 import {
@@ -121,6 +127,16 @@ function saveUiPrefs(): void {
 
 interface AppState {
   screen: ScreenMode;
+  tabs: PortfolioTab[];
+  activeTabId: string;
+  sharedPreview: {
+    payload: SharedPortfolioPayload;
+    activePreviewIdx: number;
+  } | null;
+  tabEditMode: 'none' | 'rename' | 'delete';
+  shareModalOpen: boolean;
+  shareScope: 'current' | 'all';
+  sharePrivacy: SharePrivacyMode;
   holdings: PortfolioHolding[];
   quotes: Map<string, StockQuote>;
   prevPrices: Map<string, number>;
@@ -155,8 +171,17 @@ interface AppState {
   dropdownOpen: boolean;
 }
 
+const initialEmptyTab = createPortfolioTab({ id: 'pt-1' });
+
 const state: AppState = {
   screen: 'portfolio',
+  tabs: [initialEmptyTab],
+  activeTabId: initialEmptyTab.id,
+  sharedPreview: null,
+  tabEditMode: 'none',
+  shareModalOpen: false,
+  shareScope: 'current',
+  sharePrivacy: 'full',
   holdings: [],
   quotes: new Map(),
   prevPrices: new Map(),
@@ -193,6 +218,8 @@ const state: AppState = {
 let activeChartInstance: StockChartInstance | null = null;
 let countdownTimer: number | null = null;
 let toastTimer: number | null = null;
+let savePulseTimer: number | null = null;
+let copyBtnTimer: number | null = null;
 let remoteSearchTimer: number | null = null;
 let latestRemoteSearchToken = 0;
 
@@ -479,21 +506,9 @@ function setupHeaderControls(): void {
     window.print();
   });
 
-  // Private Share Portfolio Link
-  $('btn-share').addEventListener('click', async () => {
-    if (state.holdings.length === 0) {
-      showToast('Add at least one stock before sharing.');
-      return;
-    }
-    const hash = encodePortfolioHash(state.holdings);
-    const shareUrl = `${window.location.origin}${window.location.pathname}${hash}`;
-    try {
-      await navigator.clipboard.writeText(shareUrl);
-      showToast('Private portfolio link copied to clipboard.');
-    } catch {
-      window.location.hash = hash;
-      showToast('Portfolio link updated in address bar.');
-    }
+  // Share Portfolio Modal
+  $('btn-share').addEventListener('click', () => {
+    openShareModal();
   });
 
   // Header Refresh Button
@@ -502,6 +517,620 @@ function setupHeaderControls(): void {
   });
 
   applyThemeLevel(getThemeLevel(), false);
+}
+
+/* =========================================================================
+   Continuously Savable Portfolio Tabs (1, 2, 3, 4, 5…) & Share Modal
+   ========================================================================= */
+
+function getActiveTabIndex(): number {
+  const idx = state.tabs.findIndex((t) => t.id === state.activeTabId);
+  return idx >= 0 ? idx : 0;
+}
+
+function getActiveTab(): PortfolioTab {
+  return state.tabs[getActiveTabIndex()] ?? state.tabs[0];
+}
+
+function getTabLabel(tab: PortfolioTab, index: number): string {
+  const num = index + 1;
+  return tab.name ? `Portfolio ${num} · ${tab.name}` : `Portfolio ${num}`;
+}
+
+function clearUrlHash(): void {
+  if (!window.location.hash) return;
+  try {
+    window.history.replaceState(null, '', `${window.location.pathname}${window.location.search}`);
+  } catch {
+    // ignore history restrictions
+  }
+}
+
+function syncStateFromActiveView(): void {
+  if (state.sharedPreview) {
+    const previewTab =
+      state.sharedPreview.payload.tabs[state.sharedPreview.activePreviewIdx] ??
+      state.sharedPreview.payload.tabs[0];
+    state.holdings = previewTab ? previewTab.holdings : [];
+    state.displayCurrency = previewTab ? previewTab.displayCurrency : 'USD';
+    return;
+  }
+  const active = getActiveTab();
+  state.holdings = active.holdings;
+  state.displayCurrency = active.displayCurrency;
+}
+
+function pulseAutoSaveIndicator(): void {
+  const el = document.getElementById('tab-save-indicator');
+  const txt = document.getElementById('tab-save-text');
+  if (!el || !txt) return;
+  el.classList.add('is-saving');
+  txt.textContent = 'Saved';
+  if (savePulseTimer !== null) window.clearTimeout(savePulseTimer);
+  savePulseTimer = window.setTimeout(() => {
+    el.classList.remove('is-saving');
+    txt.textContent = 'Auto-saved';
+  }, 1500);
+}
+
+function saveWorkspaceNow(pulse = true): void {
+  saveWorkspaceToStorage({
+    version: 1,
+    activeTabId: state.activeTabId,
+    tabs: state.tabs
+  });
+  if (pulse) pulseAutoSaveIndicator();
+}
+
+/**
+ * Continuously persists active holdings & currency to localStorage.
+ * If editing while viewing a shared link preview, automatically promotes the shared
+ * portfolio into a saved tab first so the user's existing tabs remain intact.
+ */
+function persistActiveTab(pulse = true): void {
+  if (state.sharedPreview) {
+    const preview =
+      state.sharedPreview.payload.tabs[state.sharedPreview.activePreviewIdx] ??
+      state.sharedPreview.payload.tabs[0];
+    const copiedHoldings = state.holdings.map((h) => ({ ...h }));
+    const reuseEmptyFirst = state.tabs.length === 1 && state.tabs[0].holdings.length === 0;
+    if (reuseEmptyFirst) {
+      state.tabs[0].holdings = copiedHoldings;
+      state.tabs[0].displayCurrency = state.displayCurrency;
+      if (preview?.name) state.tabs[0].name = preview.name;
+      state.tabs[0].updatedAt = Date.now();
+      state.activeTabId = state.tabs[0].id;
+    } else {
+      const created = createPortfolioTab({
+        name: preview?.name || '',
+        holdings: copiedHoldings,
+        displayCurrency: state.displayCurrency
+      });
+      state.tabs.push(created);
+      state.activeTabId = created.id;
+    }
+    state.sharedPreview = null;
+    clearUrlHash();
+    saveWorkspaceNow(pulse);
+    return;
+  }
+
+  const active = getActiveTab();
+  active.holdings = state.holdings;
+  active.displayCurrency = state.displayCurrency;
+  active.updatedAt = Date.now();
+  saveWorkspaceNow(pulse);
+}
+
+function resetTransientViewState(): void {
+  state.expandedSymbol = null;
+  state.sectorFilter = null;
+  state.filterQuery = '';
+  state.tabEditMode = 'none';
+  destroyExpandedChart();
+  const filterInput = document.getElementById('in-portfolio-filter') as HTMLInputElement | null;
+  if (filterInput) filterInput.value = '';
+}
+
+function switchToTab(tabId: string): void {
+  const target = state.tabs.find((t) => t.id === tabId);
+  if (!target) return;
+  const wasPreview = state.sharedPreview !== null;
+  if (!wasPreview && state.activeTabId === tabId) return;
+
+  state.sharedPreview = null;
+  if (wasPreview) clearUrlHash();
+  state.activeTabId = target.id;
+  resetTransientViewState();
+  syncStateFromActiveView();
+  saveWorkspaceNow(false);
+  renderAll();
+  if (state.holdings.length > 0) {
+    void refreshPortfolioQuotes(false);
+  }
+}
+
+function addNewPortfolioTab(): void {
+  if (state.sharedPreview) {
+    state.sharedPreview = null;
+    clearUrlHash();
+  }
+  const created = createPortfolioTab({
+    displayCurrency: state.displayCurrency
+  });
+  state.tabs.push(created);
+  state.activeTabId = created.id;
+  resetTransientViewState();
+  syncStateFromActiveView();
+  saveWorkspaceNow(true);
+  renderAll();
+  showToast(`Created Portfolio ${state.tabs.length} (auto-saved).`);
+}
+
+function duplicateActivePortfolioTab(): void {
+  const sourceName = state.sharedPreview
+    ? state.sharedPreview.payload.tabs[state.sharedPreview.activePreviewIdx]?.name || ''
+    : getActiveTab().name;
+  const copyName = sourceName ? `${sourceName} Copy`.slice(0, 32) : '';
+  const created = createPortfolioTab({
+    name: copyName,
+    holdings: state.holdings.map((h) => ({ ...h })),
+    displayCurrency: state.displayCurrency
+  });
+  state.sharedPreview = null;
+  clearUrlHash();
+  state.tabs.push(created);
+  state.activeTabId = created.id;
+  resetTransientViewState();
+  syncStateFromActiveView();
+  saveWorkspaceNow(true);
+  renderAll();
+  showToast(`Saved copy as Portfolio ${state.tabs.length}.`);
+}
+
+function openTabRenameBar(): void {
+  if (state.sharedPreview) return;
+  const idx = getActiveTabIndex();
+  const active = getActiveTab();
+  state.tabEditMode = state.tabEditMode === 'rename' ? 'none' : 'rename';
+  renderPortfolioTabsBar();
+  if (state.tabEditMode === 'rename') {
+    $('label-tab-rename').textContent = `Rename Tab ${idx + 1}`;
+    const input = $<HTMLInputElement>('in-tab-rename');
+    input.value = active.name;
+    window.setTimeout(() => {
+      input.focus();
+      input.select();
+    }, 20);
+  }
+}
+
+function submitTabRename(rawName: string): void {
+  if (state.sharedPreview) return;
+  const active = getActiveTab();
+  const idx = getActiveTabIndex();
+  active.name = rawName.trim().slice(0, 32);
+  active.updatedAt = Date.now();
+  state.tabEditMode = 'none';
+  saveWorkspaceNow(true);
+  renderAll();
+  showToast(active.name ? `Renamed Tab ${idx + 1} to "${active.name}".` : `Reset Tab ${idx + 1} label.`);
+}
+
+function requestDeleteActiveTab(): void {
+  if (state.sharedPreview || state.tabs.length <= 1) return;
+  const active = getActiveTab();
+  if (active.holdings.length === 0) {
+    confirmDeleteActiveTab();
+    return;
+  }
+  state.tabEditMode = state.tabEditMode === 'delete' ? 'none' : 'delete';
+  renderPortfolioTabsBar();
+}
+
+function confirmDeleteActiveTab(): void {
+  if (state.sharedPreview || state.tabs.length <= 1) return;
+  const idx = getActiveTabIndex();
+  const removed = state.tabs[idx];
+  const label = getTabLabel(removed, idx);
+  state.tabs.splice(idx, 1);
+  const nextIdx = Math.max(0, idx - 1);
+  state.activeTabId = state.tabs[nextIdx].id;
+  resetTransientViewState();
+  syncStateFromActiveView();
+  saveWorkspaceNow(true);
+  renderAll();
+  showToast(`Deleted ${label}.`);
+  if (state.holdings.length > 0) {
+    void refreshPortfolioQuotes(false);
+  }
+}
+
+function enterSharedPreview(payload: SharedPortfolioPayload, showNotification = true): void {
+  state.sharedPreview = { payload, activePreviewIdx: 0 };
+  resetTransientViewState();
+  syncStateFromActiveView();
+  state.screen = 'portfolio';
+  $('screen-portfolio').hidden = false;
+  $('screen-manage').hidden = true;
+  $('tab-screen-portfolio').classList.add('active');
+  $('tab-screen-portfolio').setAttribute('aria-selected', 'true');
+  $('tab-screen-manage').classList.remove('active');
+  $('tab-screen-manage').setAttribute('aria-selected', 'false');
+  renderAll();
+
+  // Fetch quotes for every symbol across all shared tabs
+  const allSyms = new Set<string>();
+  for (const t of payload.tabs) {
+    for (const h of t.holdings) allSyms.add(h.symbol.toUpperCase());
+  }
+  if (allSyms.size > 0) {
+    void refreshPortfolioQuotes(false, Array.from(allSyms));
+  }
+  if (showNotification) {
+    const label =
+      payload.tabs.length > 1
+        ? `Previewing ${payload.tabs.length} shared portfolios.`
+        : `Previewing shared portfolio (${payload.tabs[0].holdings.length} holdings).`;
+    showToast(label);
+  }
+}
+
+function saveSharedPreviewToTabs(): void {
+  if (!state.sharedPreview) return;
+  const { payload, activePreviewIdx } = state.sharedPreview;
+  const reuseEmptyFirst = state.tabs.length === 1 && state.tabs[0].holdings.length === 0;
+  let targetTabId = state.activeTabId;
+  let savedCount = 0;
+
+  payload.tabs.forEach((sharedTab, i) => {
+    const holdingsCopy = sharedTab.holdings.map((h) => ({ ...h }));
+    if (reuseEmptyFirst && i === 0) {
+      state.tabs[0].name = sharedTab.name;
+      state.tabs[0].displayCurrency = sharedTab.displayCurrency;
+      state.tabs[0].holdings = holdingsCopy;
+      state.tabs[0].updatedAt = Date.now();
+      if (i === activePreviewIdx) targetTabId = state.tabs[0].id;
+    } else {
+      const created = createPortfolioTab({
+        name: sharedTab.name,
+        holdings: holdingsCopy,
+        displayCurrency: sharedTab.displayCurrency
+      });
+      state.tabs.push(created);
+      if (i === activePreviewIdx || i === 0) targetTabId = created.id;
+    }
+    savedCount++;
+  });
+
+  state.sharedPreview = null;
+  state.activeTabId = targetTabId;
+  clearUrlHash();
+  resetTransientViewState();
+  syncStateFromActiveView();
+  saveWorkspaceNow(true);
+  renderAll();
+  const activeIdx = getActiveTabIndex();
+  showToast(
+    savedCount > 1
+      ? `Saved ${savedCount} shared portfolios into your tabs.`
+      : `Saved shared portfolio to ${getTabLabel(getActiveTab(), activeIdx)}.`
+  );
+  if (state.holdings.length > 0) {
+    void refreshPortfolioQuotes(false);
+  }
+}
+
+function dismissSharedPreview(): void {
+  if (!state.sharedPreview) return;
+  state.sharedPreview = null;
+  clearUrlHash();
+  resetTransientViewState();
+  syncStateFromActiveView();
+  renderAll();
+  showToast(`Returned to ${getTabLabel(getActiveTab(), getActiveTabIndex())}.`);
+  if (state.holdings.length > 0) {
+    void refreshPortfolioQuotes(false);
+  }
+}
+
+function renderPortfolioTabsBar(): void {
+  const list = $('portfolio-tabs-list');
+  const inPreview = state.sharedPreview !== null;
+
+  const tabsHtml = state.tabs
+    .map((tab, idx) => {
+      const active = !inPreview && tab.id === state.activeTabId;
+      const num = idx + 1;
+      const count = tab.holdings.length;
+      const titleText = tab.name
+        ? `Portfolio ${num}: ${tab.name} (${count} ${count === 1 ? 'holding' : 'holdings'}) — double-click to rename`
+        : `Portfolio ${num} (${count} ${count === 1 ? 'holding' : 'holdings'}) — double-click to rename`;
+      return `<button
+        type="button"
+        class="ptab-pill${active ? ' active' : ''}"
+        role="tab"
+        aria-selected="${active ? 'true' : 'false'}"
+        data-portfolio-tab="${escapeHtml(tab.id)}"
+        title="${escapeHtml(titleText)}"
+      >
+        <span class="ptab-num">${num}</span>
+        ${tab.name ? `<span class="ptab-name">${escapeHtml(tab.name)}</span>` : ''}
+        ${count > 0 ? `<span class="ptab-count">${count}</span>` : ''}
+      </button>`;
+    })
+    .join('');
+
+  list.innerHTML = `${tabsHtml}<button
+    type="button"
+    class="ptab-add-btn"
+    id="btn-tab-add"
+    title="Add Portfolio Tab ${state.tabs.length + 1}"
+    aria-label="Add Portfolio Tab ${state.tabs.length + 1}"
+  >+</button>`;
+
+  $('btn-tab-rename').hidden = inPreview;
+  $('btn-tab-delete').hidden = inPreview || state.tabs.length <= 1;
+
+  $('tab-rename-row').hidden = inPreview || state.tabEditMode !== 'rename';
+  const deleteRow = $('tab-delete-row');
+  deleteRow.hidden = inPreview || state.tabEditMode !== 'delete';
+  if (!deleteRow.hidden) {
+    const idx = getActiveTabIndex();
+    const active = getActiveTab();
+    $('tab-delete-prompt').textContent = `Delete ${getTabLabel(active, idx)} (${active.holdings.length} ${active.holdings.length === 1 ? 'holding' : 'holdings'})?`;
+  }
+
+  renderSharedPreviewBanner();
+}
+
+function renderSharedPreviewBanner(): void {
+  const banner = $('shared-preview-banner');
+  if (!state.sharedPreview) {
+    banner.hidden = true;
+    return;
+  }
+
+  banner.hidden = false;
+  const { payload, activePreviewIdx } = state.sharedPreview;
+  const activeShared = payload.tabs[activePreviewIdx] ?? payload.tabs[0];
+  const isMulti = payload.tabs.length > 1;
+
+  const privacyBadge = $('shared-privacy-badge');
+  if (payload.privacyMode === 'noCost') {
+    privacyBadge.hidden = false;
+    privacyBadge.textContent = 'Cost Basis Hidden';
+  } else if (payload.privacyMode === 'tickersOnly') {
+    privacyBadge.hidden = false;
+    privacyBadge.textContent = 'Watchlist · Tickers Only';
+  } else {
+    privacyBadge.hidden = true;
+  }
+
+  $('shared-banner-title').textContent = isMulti
+    ? `Shared Workspace (${payload.tabs.length} Portfolios)${activeShared?.name ? ` · Viewing "${activeShared.name}"` : ''}`
+    : activeShared?.name
+    ? `Shared Portfolio: ${activeShared.name}`
+    : `Shared Portfolio (${activeShared?.holdings.length ?? 0} holdings)`;
+
+  $('shared-banner-sub').textContent =
+    state.tabs.some((t) => t.holdings.length > 0)
+      ? 'Viewing a shared link — your saved portfolio tabs are untouched until you save.'
+      : 'Live quotes loaded from a shared link. Save to keep and edit it privately in your browser.';
+
+  const reuseEmptyFirst = state.tabs.length === 1 && state.tabs[0].holdings.length === 0;
+  $('btn-shared-save').textContent = isMulti
+    ? `+ Save All ${payload.tabs.length} Tabs`
+    : reuseEmptyFirst
+    ? 'Save to Tab 1'
+    : `+ Save as Tab ${state.tabs.length + 1}`;
+
+  const tabsStrip = $('shared-preview-tabs');
+  if (isMulti) {
+    tabsStrip.hidden = false;
+    tabsStrip.innerHTML = payload.tabs
+      .map((t, i) => {
+        const active = i === activePreviewIdx ? ' active' : '';
+        const lbl = t.name ? `${i + 1} · ${escapeHtml(t.name)}` : `Tab ${i + 1}`;
+        return `<button type="button" class="shared-tab-chip${active}" data-shared-preview-idx="${i}">
+          <span>${lbl}</span>
+          <span class="ptab-count">${t.holdings.length}</span>
+        </button>`;
+      })
+      .join('');
+  } else {
+    tabsStrip.hidden = true;
+    tabsStrip.innerHTML = '';
+  }
+}
+
+/* ================= Share Portfolio Modal Controller ================= */
+
+const SHARE_PRIVACY_DESCRIPTIONS: Record<SharePrivacyMode, string> = {
+  full: 'Shares tickers, share quantities, and average cost basis so recipients see live value, weights, and unrealized gains.',
+  noCost: 'Shares tickers and share quantities while omitting your average cost basis, book cost, and unrealized returns.',
+  tickersOnly: 'Shares only your stock picks (1 share each, no cost basis) — ideal for sharing watchlists and P/E valuations privately.'
+};
+
+function getShareableContext(): {
+  title: string;
+  hash: string;
+  url: string;
+  holdingCount: number;
+  tabCount: number;
+  summaryForText: PortfolioSummary;
+  extraTabs: number;
+} {
+  const originPath = `${window.location.origin}${window.location.pathname}`;
+  const privacy = state.sharePrivacy;
+
+  if (state.sharedPreview) {
+    const tabs = state.sharedPreview.payload.tabs;
+    const activeShared = tabs[state.sharedPreview.activePreviewIdx] ?? tabs[0];
+    const useAll = state.shareScope === 'all' && tabs.length > 1;
+    const hash = useAll
+      ? encodeWorkspaceHash(tabs, privacy)
+      : encodePortfolioHash(activeShared.holdings, {
+          name: activeShared.name,
+          displayCurrency: activeShared.displayCurrency,
+          privacyMode: privacy
+        });
+    const totalHoldings = useAll
+      ? tabs.reduce((sum, t) => sum + t.holdings.length, 0)
+      : activeShared.holdings.length;
+    return {
+      title: useAll ? `Shared Workspace (${tabs.length} Tabs)` : activeShared.name || 'Shared Portfolio',
+      hash,
+      url: `${originPath}${hash}`,
+      holdingCount: totalHoldings,
+      tabCount: useAll ? tabs.length : 1,
+      summaryForText: getCurrentSummary(),
+      extraTabs: useAll ? tabs.length - 1 : 0
+    };
+  }
+
+  const nonEmptyTabs = state.tabs.filter((t) => t.holdings.length > 0);
+  const activeTab = getActiveTab();
+  const activeIdx = getActiveTabIndex();
+  const activeLabel = getTabLabel(activeTab, activeIdx);
+  const useAll = (state.shareScope === 'all' || activeTab.holdings.length === 0) && nonEmptyTabs.length > 1;
+
+  if (useAll) {
+    const hash = encodeWorkspaceHash(nonEmptyTabs, privacy);
+    const totalHoldings = nonEmptyTabs.reduce((sum, t) => sum + t.holdings.length, 0);
+    return {
+      title: `${nonEmptyTabs.length} Portfolio Tabs`,
+      hash,
+      url: `${originPath}${hash}`,
+      holdingCount: totalHoldings,
+      tabCount: nonEmptyTabs.length,
+      summaryForText: getCurrentSummary(),
+      extraTabs: nonEmptyTabs.length - 1
+    };
+  }
+
+  const targetTab = activeTab.holdings.length > 0 ? activeTab : nonEmptyTabs[0] ?? activeTab;
+  const targetIdx = state.tabs.findIndex((t) => t.id === targetTab.id);
+  const targetLabel = targetIdx >= 0 ? getTabLabel(targetTab, targetIdx) : activeLabel;
+  const hash = encodePortfolioHash(targetTab.holdings, {
+    name: targetTab.name,
+    displayCurrency: targetTab.displayCurrency,
+    privacyMode: privacy
+  });
+  const summaryForText =
+    targetTab.id === activeTab.id
+      ? getCurrentSummary()
+      : computePortfolioSummary(targetTab.holdings, state.quotes, {
+          isDark: isDarkTheme(),
+          sortBy: state.sortBy,
+          sortDir: state.sortDir,
+          displayCurrency: targetTab.displayCurrency,
+          usdToCadRate: state.usdToCadRate
+        });
+
+  return {
+    title: targetLabel,
+    hash,
+    url: `${originPath}${hash}`,
+    holdingCount: targetTab.holdings.length,
+    tabCount: 1,
+    summaryForText,
+    extraTabs: 0
+  };
+}
+
+function openShareModal(): void {
+  const hasAny = state.sharedPreview
+    ? state.sharedPreview.payload.tabs.some((t) => t.holdings.length > 0)
+    : state.tabs.some((t) => t.holdings.length > 0);
+
+  if (!hasAny) {
+    showToast('Add at least one stock before sharing.');
+    return;
+  }
+
+  const nonEmptyCount = state.sharedPreview
+    ? state.sharedPreview.payload.tabs.length
+    : state.tabs.filter((t) => t.holdings.length > 0).length;
+
+  const activeEmpty = state.holdings.length === 0;
+  state.shareScope = activeEmpty && nonEmptyCount > 1 ? 'all' : 'current';
+  state.shareModalOpen = true;
+  $('share-modal-backdrop').hidden = false;
+  renderShareModal();
+  window.setTimeout(() => $('btn-share-copy-link').focus(), 20);
+}
+
+function closeShareModal(): void {
+  if (!state.shareModalOpen) return;
+  state.shareModalOpen = false;
+  $('share-modal-backdrop').hidden = true;
+}
+
+function renderShareModal(): void {
+  if (!state.shareModalOpen) return;
+
+  const nonEmptyTabs = state.sharedPreview
+    ? state.sharedPreview.payload.tabs
+    : state.tabs.filter((t) => t.holdings.length > 0);
+  const showScope = nonEmptyTabs.length > 1;
+  $('share-scope-field').hidden = !showScope;
+
+  if (showScope) {
+    const activeHasHoldings = state.holdings.length > 0;
+    const curBtn = $<HTMLButtonElement>('btn-share-scope-current');
+    const allBtn = $<HTMLButtonElement>('btn-share-scope-all');
+    const activeNum = state.sharedPreview
+      ? state.sharedPreview.activePreviewIdx + 1
+      : getActiveTabIndex() + 1;
+    curBtn.textContent = `Tab ${activeNum} (${state.holdings.length})`;
+    curBtn.disabled = !activeHasHoldings;
+    allBtn.textContent = `All Saved Tabs (${nonEmptyTabs.length})`;
+  }
+
+  document.querySelectorAll<HTMLButtonElement>('[data-share-scope]').forEach((btn) => {
+    const active = btn.dataset.shareScope === state.shareScope;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-share-privacy]').forEach((btn) => {
+    const active = btn.dataset.sharePrivacy === state.sharePrivacy;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-checked', active ? 'true' : 'false');
+  });
+
+  const ctx = getShareableContext();
+  $('share-modal-title').textContent = `${ctx.title} · ${ctx.holdingCount} ${ctx.holdingCount === 1 ? 'Holding' : 'Holdings'}`;
+  $('share-privacy-desc').textContent = SHARE_PRIVACY_DESCRIPTIONS[state.sharePrivacy];
+  $<HTMLInputElement>('in-share-url').value = ctx.url;
+  $('share-url-meta').textContent =
+    `${ctx.holdingCount} ${ctx.holdingCount === 1 ? 'holding' : 'holdings'}${ctx.tabCount > 1 ? ` across ${ctx.tabCount} tabs` : ''} · 100% private client-side link — opens live without overwriting saved tabs.`;
+
+  const nativeBtn = $('btn-share-native');
+  nativeBtn.hidden = typeof navigator.share !== 'function';
+}
+
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch {
+      return false;
+    }
+  }
 }
 
 /* =========================================================================
@@ -566,9 +1195,12 @@ function updateFeedStatusUI(): void {
   cd.style.opacity = state.autoRefresh ? '1' : '0.45';
 }
 
-async function refreshPortfolioQuotes(manual = false): Promise<void> {
+async function refreshPortfolioQuotes(manual = false, extraSymbols?: readonly string[]): Promise<void> {
   const symbols = new Set(state.holdings.map((h) => h.symbol.toUpperCase()));
   if (state.selectedSuggestion) symbols.add(state.selectedSuggestion.symbol.toUpperCase());
+  if (extraSymbols) {
+    for (const s of extraSymbols) symbols.add(s.toUpperCase());
+  }
 
   if (symbols.size === 0) {
     state.lastUpdatedAt = Date.now();
@@ -625,7 +1257,7 @@ async function refreshPortfolioQuotes(manual = false): Promise<void> {
         }
       }
     }
-    if (mutated) saveHoldingsToStorage(state.holdings);
+    if (mutated && !state.sharedPreview) persistActiveTab(false);
 
     if (state.selectedSuggestion) {
       const selQ = state.quotes.get(state.selectedSuggestion.symbol.toUpperCase());
@@ -713,7 +1345,10 @@ function renderPortfolioScreen(flashPriceTicks = false): void {
     $('out-hero-sub').textContent = 'Click any stock row to expand its live chart, volume, fundamentals, and analyst consensus.';
   }
 
-  $('out-print-meta').textContent = `Generated ${formatMarketTimestamp(Date.now())} · ${summary.holdingCount} holdings (${dispCur}) · Source: Yahoo Finance`;
+  const activeLabel = state.sharedPreview
+    ? state.sharedPreview.payload.tabs[state.sharedPreview.activePreviewIdx]?.name || 'Shared Portfolio'
+    : getTabLabel(getActiveTab(), getActiveTabIndex());
+  $('out-print-meta').textContent = `${activeLabel} · Generated ${formatMarketTimestamp(Date.now())} · ${summary.holdingCount} holdings (${dispCur}) · Source: Yahoo Finance`;
 
   // 3 Executive Metric Cards
   const totalShares = state.holdings.reduce((acc, h) => acc + h.shares, 0);
@@ -1382,7 +2017,7 @@ async function loadExpandedDetail(symbol: string): Promise<void> {
     if (h && detail.sector && detail.sector !== 'Other' && h.sector === 'Other') {
       h.sector = detail.sector;
       h.industry = detail.industry;
-      saveHoldingsToStorage(state.holdings);
+      if (!state.sharedPreview) persistActiveTab(false);
     }
   } catch {
     // Graceful fallback: Quote tab already displays all v7 quote fields
@@ -1800,11 +2435,15 @@ function renderDeskList(): void {
 }
 
 function renderAll(flashPriceTicks = false): void {
+  renderPortfolioTabsBar();
   renderPortfolioScreen(flashPriceTicks);
   if (state.screen === 'manage') {
     renderSelectedStockBanner();
     renderComposerPreview();
     renderDeskList();
+  }
+  if (state.shareModalOpen) {
+    renderShareModal();
   }
 }
 
@@ -1828,10 +2467,163 @@ function bindEvents(): void {
       const cur = btn.dataset.displayCur as DisplayCurrency;
       if (cur !== 'USD' && cur !== 'CAD') return;
       state.displayCurrency = cur;
+      if (state.sharedPreview) {
+        const curPreview = state.sharedPreview.payload.tabs[state.sharedPreview.activePreviewIdx];
+        if (curPreview) curPreview.displayCurrency = cur;
+      } else {
+        persistActiveTab(true);
+      }
       saveUiPrefs();
       renderAll();
       showToast(`Portfolio totals switched to ${cur}.`);
     });
+  });
+
+  // Continuously Savable Portfolio Tabs Bar
+  $('portfolio-tabs-list').addEventListener('click', (e) => {
+    const target = e.target as HTMLElement;
+    if (target.closest('#btn-tab-add')) {
+      addNewPortfolioTab();
+      return;
+    }
+    const tabBtn = target.closest<HTMLButtonElement>('[data-portfolio-tab]');
+    if (tabBtn && tabBtn.dataset.portfolioTab) {
+      switchToTab(tabBtn.dataset.portfolioTab);
+    }
+  });
+
+  $('portfolio-tabs-list').addEventListener('dblclick', (e) => {
+    const tabBtn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-portfolio-tab]');
+    if (tabBtn && tabBtn.dataset.portfolioTab) {
+      if (tabBtn.dataset.portfolioTab !== state.activeTabId || state.sharedPreview) {
+        switchToTab(tabBtn.dataset.portfolioTab);
+      }
+      openTabRenameBar();
+    }
+  });
+
+  $('btn-tab-rename').addEventListener('click', () => openTabRenameBar());
+  $('btn-tab-duplicate').addEventListener('click', () => duplicateActivePortfolioTab());
+  $('btn-tab-delete').addEventListener('click', () => requestDeleteActiveTab());
+  $('btn-tab-share').addEventListener('click', () => openShareModal());
+
+  $('tab-rename-row').addEventListener('submit', (e) => {
+    e.preventDefault();
+    submitTabRename($<HTMLInputElement>('in-tab-rename').value);
+  });
+
+  $('btn-tab-rename-cancel').addEventListener('click', () => {
+    state.tabEditMode = 'none';
+    renderPortfolioTabsBar();
+  });
+
+  $('btn-tab-delete-confirm').addEventListener('click', () => confirmDeleteActiveTab());
+  $('btn-tab-delete-cancel').addEventListener('click', () => {
+    state.tabEditMode = 'none';
+    renderPortfolioTabsBar();
+  });
+
+  // Shared Portfolio Preview Banner
+  $('btn-shared-save').addEventListener('click', () => saveSharedPreviewToTabs());
+  $('btn-shared-dismiss').addEventListener('click', () => dismissSharedPreview());
+  $('shared-preview-tabs').addEventListener('click', (e) => {
+    const btn = (e.target as HTMLElement).closest<HTMLButtonElement>('[data-shared-preview-idx]');
+    if (!btn || !state.sharedPreview) return;
+    const idx = Number(btn.dataset.sharedPreviewIdx);
+    if (!Number.isFinite(idx) || idx < 0 || idx >= state.sharedPreview.payload.tabs.length) return;
+    state.sharedPreview.activePreviewIdx = idx;
+    resetTransientViewState();
+    syncStateFromActiveView();
+    renderAll();
+  });
+
+  // Atelier Share Modal
+  $('btn-share-close').addEventListener('click', () => closeShareModal());
+  $('share-modal-backdrop').addEventListener('click', (e) => {
+    if (e.target === $('share-modal-backdrop')) closeShareModal();
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-share-scope]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const scope = btn.dataset.shareScope as 'current' | 'all';
+      if (scope !== 'current' && scope !== 'all') return;
+      state.shareScope = scope;
+      renderShareModal();
+    });
+  });
+
+  document.querySelectorAll<HTMLButtonElement>('[data-share-privacy]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const mode = btn.dataset.sharePrivacy as SharePrivacyMode;
+      if (mode !== 'full' && mode !== 'noCost' && mode !== 'tickersOnly') return;
+      state.sharePrivacy = mode;
+      renderShareModal();
+    });
+  });
+
+  $<HTMLInputElement>('in-share-url').addEventListener('click', (e) => {
+    (e.target as HTMLInputElement).select();
+  });
+
+  $('btn-share-copy-link').addEventListener('click', async () => {
+    const ctx = getShareableContext();
+    const ok = await copyTextToClipboard(ctx.url);
+    const btn = $('btn-share-copy-link');
+    if (ok) {
+      btn.textContent = '✓ Copied';
+      btn.classList.add('is-copied');
+      if (copyBtnTimer !== null) window.clearTimeout(copyBtnTimer);
+      copyBtnTimer = window.setTimeout(() => {
+        btn.textContent = 'Copy Link';
+        btn.classList.remove('is-copied');
+      }, 1800);
+      showToast('Shareable portfolio link copied.');
+    } else {
+      $<HTMLInputElement>('in-share-url').select();
+      showToast('Select and copy the link above.');
+    }
+  });
+
+  $('btn-share-copy-text').addEventListener('click', async () => {
+    const ctx = getShareableContext();
+    const summaryText = formatPortfolioShareText(ctx.summaryForText, {
+      portfolioLabel: ctx.title,
+      shareUrl: ctx.url,
+      privacyMode: state.sharePrivacy,
+      extraTabCount: ctx.extraTabs
+    });
+    const ok = await copyTextToClipboard(summaryText);
+    showToast(ok ? 'Portfolio summary & link copied.' : 'Unable to copy summary text.');
+  });
+
+  $('btn-share-native').addEventListener('click', async () => {
+    if (typeof navigator.share !== 'function') return;
+    const ctx = getShareableContext();
+    const summaryText = formatPortfolioShareText(ctx.summaryForText, {
+      portfolioLabel: ctx.title,
+      shareUrl: ctx.url,
+      privacyMode: state.sharePrivacy,
+      extraTabCount: ctx.extraTabs
+    });
+    try {
+      await navigator.share({
+        title: `True Stock Tracker — ${ctx.title}`,
+        text: summaryText,
+        url: ctx.url
+      });
+    } catch {
+      // user cancelled native share sheet
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') {
+      if (state.shareModalOpen) closeShareModal();
+      if (state.tabEditMode !== 'none') {
+        state.tabEditMode = 'none';
+        renderPortfolioTabsBar();
+      }
+    }
   });
 
   // Screen Switcher
@@ -2016,7 +2808,10 @@ function bindEvents(): void {
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `true-stock-tracker-${new Date().toISOString().slice(0, 10)}.csv`;
+    const slug = state.sharedPreview
+      ? 'shared'
+      : `tab-${getActiveTabIndex() + 1}`;
+    a.download = `true-stock-tracker-${slug}-${new Date().toISOString().slice(0, 10)}.csv`;
     a.click();
     URL.revokeObjectURL(url);
     showToast('Exported portfolio CSV.');
@@ -2025,12 +2820,12 @@ function bindEvents(): void {
   // Sample Portfolio Buttons
   const loadSample = () => {
     state.holdings = createSamplePortfolio();
-    saveHoldingsToStorage(state.holdings);
+    persistActiveTab(true);
     state.expandedSymbol = null;
     state.sectorFilter = null;
     renderAll();
     void refreshPortfolioQuotes(false);
-    showToast('Loaded sample portfolio of 10 equities & ETFs.');
+    showToast(`Loaded sample portfolio into ${getTabLabel(getActiveTab(), getActiveTabIndex())}.`);
   };
   $('btn-empty-sample').addEventListener('click', loadSample);
   $('btn-load-sample').addEventListener('click', loadSample);
@@ -2038,11 +2833,11 @@ function bindEvents(): void {
   $('btn-clear-all').addEventListener('click', () => {
     if (state.holdings.length === 0) return;
     state.holdings = [];
-    saveHoldingsToStorage(state.holdings);
+    persistActiveTab(true);
     state.expandedSymbol = null;
     state.sectorFilter = null;
     renderAll();
-    showToast('Cleared all tracked positions.');
+    showToast(`Cleared all tracked positions in ${getTabLabel(getActiveTab(), getActiveTabIndex())}.`);
   });
 
   // ================= SCREEN 2: AUTOCOMPLETE & COMPOSER =================
@@ -2237,7 +3032,7 @@ function bindEvents(): void {
     if (res.action === 'noop') return;
 
     state.holdings = res.holdings;
-    saveHoldingsToStorage(state.holdings);
+    persistActiveTab(true);
 
     if (res.action === 'removed' && state.expandedSymbol === sel.symbol) {
       state.expandedSymbol = null;
@@ -2278,7 +3073,7 @@ function bindEvents(): void {
         mode: delta > 0 ? 'add' : 'subtract'
       });
       state.holdings = res.holdings;
-      saveHoldingsToStorage(state.holdings);
+      persistActiveTab(true);
       renderAll();
       return;
     }
@@ -2293,7 +3088,7 @@ function bindEvents(): void {
     if (remBtn && remBtn.dataset.deskRemove) {
       const sym = remBtn.dataset.deskRemove;
       state.holdings = removeHolding(state.holdings, sym);
-      saveHoldingsToStorage(state.holdings);
+      persistActiveTab(true);
       if (state.expandedSymbol === sym) state.expandedSymbol = null;
       renderAll();
       showToast(`Removed ${sym} from portfolio.`);
@@ -2329,7 +3124,6 @@ function bindEvents(): void {
 function init(): void {
   $('catalog-count-pill').textContent = `${SP500_COUNT} US · ${CANADIAN_COUNT} CA · Global`;
   bindLogoErrorFallback();
-  setupHeaderControls();
 
   // Restore user preferences (auto-refresh, sort order, chart style/range, cost entry mode, display currency)
   try {
@@ -2344,32 +3138,49 @@ function init(): void {
   if (prefs.expandedRange) state.expandedRange = prefs.expandedRange;
   if (prefs.expandedChartStyle) state.expandedChartStyle = prefs.expandedChartStyle;
   if (prefs.costEntryMode) state.costEntryMode = prefs.costEntryMode;
-  if (prefs.displayCurrency === 'USD' || prefs.displayCurrency === 'CAD') {
-    state.displayCurrency = prefs.displayCurrency;
-  }
+  const prefCurrency: DisplayCurrency = prefs.displayCurrency === 'CAD' ? 'CAD' : 'USD';
 
   // Load cached quotes & USD/CAD FX rate immediately for zero-latency first paint
   state.quotes = loadCachedQuotes();
   state.usdToCadRate = loadCachedUsdCadRate();
 
-  // Priority: URL shared portfolio hash -> LocalStorage -> Empty Portfolio on first launch
-  const fromHash = decodePortfolioHash(window.location.hash);
-  if (fromHash && fromHash.length > 0) {
-    state.holdings = fromHash;
-    saveHoldingsToStorage(state.holdings);
-    showToast(`Loaded shared portfolio (${fromHash.length} holdings).`);
-  } else {
-    const stored = loadHoldingsFromStorage();
-    state.holdings = stored !== null ? stored : [];
+  // Load continuously saved multi-tab workspace (auto-migrating legacy holdings into Tab 1)
+  const workspace = loadWorkspaceFromStorage(prefCurrency);
+  state.tabs = workspace.tabs;
+  state.activeTabId = workspace.activeTabId;
+  syncStateFromActiveView();
+  saveWorkspaceNow(false);
+
+  // If opened via a shared portfolio link (#p=... or #ws=1&t=...), enter non-destructive preview mode
+  const sharedFromHash = decodeSharedHash(window.location.hash);
+  if (sharedFromHash && sharedFromHash.tabs.length > 0) {
+    state.sharedPreview = { payload: sharedFromHash, activePreviewIdx: 0 };
+    syncStateFromActiveView();
   }
 
-  // Keep open tabs synchronized if user edits portfolio in another tab on the same device
+  setupHeaderControls();
+
+  // Handle pasting or navigating to a shared portfolio hash live in the same browser tab
+  window.addEventListener('hashchange', () => {
+    const nextShared = decodeSharedHash(window.location.hash);
+    if (nextShared && nextShared.tabs.length > 0) {
+      enterSharedPreview(nextShared, true);
+    }
+  });
+
+  // Keep open browser windows synchronized when any portfolio tab changes
   window.addEventListener('storage', (ev) => {
-    if (ev.key === HOLDINGS_STORAGE_KEY) {
-      const updated = loadHoldingsFromStorage();
-      if (updated !== null) {
-        state.holdings = updated;
-        renderAll();
+    if (ev.key === PORTFOLIOS_STORAGE_KEY) {
+      const updated = loadWorkspaceFromStorage(prefCurrency);
+      state.tabs = updated.tabs;
+      if (!state.tabs.some((t) => t.id === state.activeTabId)) {
+        state.activeTabId = updated.activeTabId;
+      }
+      if (!state.sharedPreview) {
+        syncStateFromActiveView();
+      }
+      renderAll();
+      if (state.holdings.length > 0) {
         void refreshPortfolioQuotes(false);
       }
     }
@@ -2382,8 +3193,19 @@ function init(): void {
   renderAll();
   startAutoRefreshClock();
 
-  // Immediately fetch live prices on launch if portfolio has holdings
-  if (state.holdings.length > 0) {
+  if (state.sharedPreview) {
+    const allSyms = new Set<string>();
+    for (const t of state.sharedPreview.payload.tabs) {
+      for (const h of t.holdings) allSyms.add(h.symbol.toUpperCase());
+    }
+    void refreshPortfolioQuotes(false, Array.from(allSyms));
+    const count = state.sharedPreview.payload.tabs.length;
+    showToast(
+      count > 1
+        ? `Previewing ${count} shared portfolios — your saved tabs are untouched.`
+        : `Previewing shared portfolio (${state.holdings.length} holdings).`
+    );
+  } else if (state.holdings.length > 0) {
     void refreshPortfolioQuotes(false);
   }
 }

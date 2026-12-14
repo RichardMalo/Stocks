@@ -15,16 +15,21 @@ import type {
   HoldingValuation,
   PortfolioHolding,
   PortfolioSummary,
+  PortfolioTab,
+  PortfolioWorkspace,
   SectorAllocation,
+  SharedPortfolioPayload,
+  SharePrivacyMode,
   SortColumn,
   SortDirection,
   StockQuote
 } from './types.js';
 import { CATALOG_BY_SYMBOL } from '../data/stock-catalog.js';
 import { evaluatePeBubble } from './pe-valuation.js';
-import { csvEscape } from './format.js';
+import { csvEscape, formatMoney, formatPercent, formatShares, formatSignedPercent } from './format.js';
 
 export const HOLDINGS_STORAGE_KEY = 'truestock:holdings:v2';
+export const PORTFOLIOS_STORAGE_KEY = 'truestock:portfolios:v1';
 
 export function inferCurrency(symbol: string, explicit?: string): string {
   if (explicit && explicit.length === 3) return explicit.toUpperCase();
@@ -584,30 +589,149 @@ export function saveHoldingsToStorage(holdings: readonly PortfolioHolding[]): vo
   }
 }
 
-/**
- * Compact private URL hash codec: #p=AAPL:70:218.65,GOOGL:110:178.5
- */
-export function encodePortfolioHash(holdings: readonly PortfolioHolding[]): string {
-  const parts = holdings.map((h) => {
-    const cost = h.avgCost !== null ? h.avgCost.toString() : '';
-    return `${encodeURIComponent(h.symbol)}:${h.shares}${cost ? `:${cost}` : ''}`;
-  });
-  return `#p=${parts.join(',')}`;
+function generateTabId(): string {
+  return `pt-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
-  const match = hash.match(/[#&?]p=([^&]+)/);
-  if (!match || !match[1]) return null;
-  const entries = match[1].split(',').filter(Boolean);
-  if (entries.length === 0) return null;
+export function createPortfolioTab(opts?: {
+  id?: string;
+  name?: string;
+  holdings?: PortfolioHolding[];
+  displayCurrency?: DisplayCurrency;
+}): PortfolioTab {
+  const now = Date.now();
+  return {
+    id: opts?.id || generateTabId(),
+    name: (opts?.name ?? '').trim().slice(0, 32),
+    holdings: opts?.holdings ? opts.holdings.map((h) => ({ ...h })) : [],
+    displayCurrency: opts?.displayCurrency === 'CAD' ? 'CAD' : 'USD',
+    createdAt: now,
+    updatedAt: now
+  };
+}
+
+export function serializeWorkspace(workspace: PortfolioWorkspace): string {
+  return JSON.stringify(workspace);
+}
+
+export function deserializeWorkspace(raw: string | null): PortfolioWorkspace | null {
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.tabs)) return null;
+
+    const tabs: PortfolioTab[] = [];
+    const seenIds = new Set<string>();
+    for (const item of parsed.tabs) {
+      if (!item || typeof item !== 'object') continue;
+      const id =
+        typeof item.id === 'string' && item.id.trim() && !seenIds.has(item.id.trim())
+          ? item.id.trim()
+          : generateTabId();
+      seenIds.add(id);
+      const rawHoldings = Array.isArray(item.holdings)
+        ? deserializeHoldings(JSON.stringify(item.holdings)) ?? []
+        : [];
+      tabs.push({
+        id,
+        name: typeof item.name === 'string' ? item.name.trim().slice(0, 32) : '',
+        holdings: rawHoldings,
+        displayCurrency: item.displayCurrency === 'CAD' ? 'CAD' : 'USD',
+        createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now(),
+        updatedAt: typeof item.updatedAt === 'number' ? item.updatedAt : Date.now()
+      });
+    }
+
+    if (tabs.length === 0) return null;
+    const activeId =
+      typeof parsed.activeTabId === 'string' && tabs.some((t) => t.id === parsed.activeTabId)
+        ? parsed.activeTabId
+        : tabs[0].id;
+
+    return {
+      version: 1,
+      activeTabId: activeId,
+      tabs
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Loads the multi-tab portfolio workspace from localStorage.
+ * Seamlessly migrates legacy single-portfolio storage (`truestock:holdings:v2`) into Tab 1.
+ */
+export function loadWorkspaceFromStorage(defaultDisplayCurrency: DisplayCurrency = 'USD'): PortfolioWorkspace {
+  try {
+    const existing = deserializeWorkspace(localStorage.getItem(PORTFOLIOS_STORAGE_KEY));
+    if (existing && existing.tabs.length > 0) {
+      return existing;
+    }
+  } catch {
+    // ignore storage read errors
+  }
+
+  const legacyHoldings = loadHoldingsFromStorage();
+  const initialTab = createPortfolioTab({
+    id: 'pt-1',
+    name: '',
+    holdings: legacyHoldings ?? [],
+    displayCurrency: defaultDisplayCurrency
+  });
+  return {
+    version: 1,
+    activeTabId: initialTab.id,
+    tabs: [initialTab]
+  };
+}
+
+export function saveWorkspaceToStorage(workspace: PortfolioWorkspace): void {
+  try {
+    localStorage.setItem(PORTFOLIOS_STORAGE_KEY, serializeWorkspace(workspace));
+    const active = workspace.tabs.find((t) => t.id === workspace.activeTabId) ?? workspace.tabs[0];
+    if (active) {
+      localStorage.setItem(HOLDINGS_STORAGE_KEY, serializeHoldings(active.holdings));
+    }
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function encodeHoldingsCompact(
+  holdings: readonly PortfolioHolding[],
+  privacyMode: SharePrivacyMode = 'full'
+): string {
+  return holdings
+    .map((h) => {
+      const sym = encodeURIComponent(h.symbol.trim().toUpperCase());
+      if (privacyMode === 'tickersOnly') {
+        return `${sym}:1`;
+      }
+      if (privacyMode === 'noCost' || h.avgCost === null) {
+        return `${sym}:${h.shares}`;
+      }
+      return `${sym}:${h.shares}:${h.avgCost}`;
+    })
+    .join(',');
+}
+
+function decodeHoldingsCompact(encoded: string): PortfolioHolding[] {
+  const entries = encoded.split(',').filter(Boolean);
+  if (entries.length === 0) return [];
 
   const now = Date.now();
   const out: PortfolioHolding[] = [];
   const seen = new Set<string>();
   for (const entry of entries) {
     const [rawSym, rawShares, rawCost] = entry.split(':');
-    const symbol = decodeURIComponent(rawSym || '').trim().toUpperCase();
-    const shares = Number(rawShares);
+    let symbol = '';
+    try {
+      symbol = decodeURIComponent(rawSym || '').trim().toUpperCase();
+    } catch {
+      symbol = (rawSym || '').trim().toUpperCase();
+    }
+    const shares = rawShares !== undefined && rawShares !== '' ? Number(rawShares) : 1;
     const avgCost = rawCost !== undefined && rawCost !== '' ? Number(rawCost) : null;
     if (!symbol || !Number.isFinite(shares) || shares <= 0 || seen.has(symbol)) continue;
     seen.add(symbol);
@@ -629,7 +753,204 @@ export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
       updatedAt: now
     });
   }
-  return out.length > 0 ? out : null;
+  return out;
+}
+
+function encodeSafeSegment(raw: string): string {
+  return encodeURIComponent(raw.trim()).replace(/~/g, '%7E').replace(/\|/g, '%7C');
+}
+
+function decodeSafeSegment(raw: string): string {
+  try {
+    return decodeURIComponent(raw).trim();
+  } catch {
+    return raw.trim();
+  }
+}
+
+export interface EncodeShareOptions {
+  name?: string;
+  displayCurrency?: DisplayCurrency;
+  privacyMode?: SharePrivacyMode;
+}
+
+/**
+ * Compact private URL hash codec for a single portfolio:
+ * #p=AAPL:70:218.65,GOOGL:110:178.5[&n=Name][&c=CAD][&m=n|t]
+ */
+export function encodePortfolioHash(
+  holdings: readonly PortfolioHolding[],
+  options?: EncodeShareOptions
+): string {
+  const privacyMode = options?.privacyMode ?? 'full';
+  const parts = [`p=${encodeHoldingsCompact(holdings, privacyMode)}`];
+  const cleanName = (options?.name ?? '').trim().slice(0, 32);
+  if (cleanName) {
+    parts.push(`n=${encodeURIComponent(cleanName)}`);
+  }
+  if (options?.displayCurrency === 'CAD') {
+    parts.push('c=CAD');
+  }
+  if (privacyMode === 'noCost') {
+    parts.push('m=n');
+  } else if (privacyMode === 'tickersOnly') {
+    parts.push('m=t');
+  }
+  return `#${parts.join('&')}`;
+}
+
+/**
+ * Compact private URL hash codec for sharing multiple portfolio tabs at once:
+ * #ws=1&t=<name>~<USD|CAD>~<holdings>|<name2>~<USD|CAD>~<holdings2>[&m=n|t]
+ */
+export function encodeWorkspaceHash(
+  tabs: ReadonlyArray<Pick<PortfolioTab, 'name' | 'displayCurrency' | 'holdings'>>,
+  privacyMode: SharePrivacyMode = 'full'
+): string {
+  const nonEmpty = tabs.filter((t) => t.holdings.length > 0);
+  if (nonEmpty.length === 0) return '';
+  if (nonEmpty.length === 1) {
+    return encodePortfolioHash(nonEmpty[0].holdings, {
+      name: nonEmpty[0].name,
+      displayCurrency: nonEmpty[0].displayCurrency,
+      privacyMode
+    });
+  }
+  const encodedTabs = nonEmpty
+    .map((t) => {
+      const segName = encodeSafeSegment(t.name.slice(0, 32));
+      const cur = t.displayCurrency === 'CAD' ? 'CAD' : 'USD';
+      const h = encodeHoldingsCompact(t.holdings, privacyMode);
+      return `${segName}~${cur}~${h}`;
+    })
+    .join('|');
+  const parts = ['ws=1', `t=${encodedTabs}`];
+  if (privacyMode === 'noCost') parts.push('m=n');
+  else if (privacyMode === 'tickersOnly') parts.push('m=t');
+  return `#${parts.join('&')}`;
+}
+
+/**
+ * Decodes either a single shared portfolio (#p=...) or a multi-tab workspace (#ws=1&t=...).
+ */
+export function decodeSharedHash(hash: string): SharedPortfolioPayload | null {
+  if (!hash) return null;
+  const trimmed = hash.replace(/^#/, '');
+  if (!trimmed) return null;
+
+  const params = new Map<string, string>();
+  for (const segment of trimmed.split('&')) {
+    const eq = segment.indexOf('=');
+    if (eq > 0) {
+      params.set(segment.slice(0, eq), segment.slice(eq + 1));
+    }
+  }
+
+  const mRaw = params.get('m');
+  const privacyMode: SharePrivacyMode =
+    mRaw === 't' ? 'tickersOnly' : mRaw === 'n' ? 'noCost' : 'full';
+
+  // Multi-tab workspace share (#ws=1&t=...)
+  if (params.get('ws') === '1' && params.has('t')) {
+    const rawTabs = (params.get('t') || '').split('|').filter(Boolean);
+    const tabs: SharedPortfolioPayload['tabs'] = [];
+    for (const chunk of rawTabs) {
+      const segs = chunk.split('~');
+      if (segs.length < 3) continue;
+      const name = decodeSafeSegment(segs[0]).slice(0, 32);
+      const displayCurrency: DisplayCurrency = segs[1] === 'CAD' ? 'CAD' : 'USD';
+      const holdings = decodeHoldingsCompact(segs.slice(2).join('~'));
+      if (holdings.length > 0) {
+        tabs.push({ name, displayCurrency, holdings });
+      }
+    }
+    if (tabs.length === 0) return null;
+    return {
+      kind: tabs.length > 1 ? 'workspace' : 'single',
+      privacyMode,
+      tabs
+    };
+  }
+
+  // Single portfolio share (#p=...)
+  const rawP = params.get('p');
+  if (!rawP) return null;
+  const holdings = decodeHoldingsCompact(rawP);
+  if (holdings.length === 0) return null;
+
+  const name = params.has('n') ? decodeSafeSegment(params.get('n') || '').slice(0, 32) : '';
+  const displayCurrency: DisplayCurrency = params.get('c') === 'CAD' ? 'CAD' : 'USD';
+
+  return {
+    kind: 'single',
+    privacyMode,
+    tabs: [{ name, displayCurrency, holdings }]
+  };
+}
+
+export function decodePortfolioHash(hash: string): PortfolioHolding[] | null {
+  const decoded = decodeSharedHash(hash);
+  if (!decoded || decoded.tabs.length === 0) return null;
+  return decoded.tabs[0].holdings;
+}
+
+/**
+ * Generates a concise, human-readable text snapshot ready for Messages, WhatsApp, Email, or Slack,
+ * strictly respecting the selected privacy mode.
+ */
+export function formatPortfolioShareText(
+  summary: PortfolioSummary,
+  options: {
+    portfolioLabel: string;
+    shareUrl: string;
+    privacyMode: SharePrivacyMode;
+    extraTabCount?: number;
+  }
+): string {
+  const { portfolioLabel, shareUrl, privacyMode, extraTabCount = 0 } = options;
+  const cur = summary.displayCurrency;
+  const lines: string[] = [];
+
+  if (extraTabCount > 0) {
+    lines.push(`True Stock Tracker — ${portfolioLabel} (+${extraTabCount} more ${extraTabCount === 1 ? 'tab' : 'tabs'})`);
+  } else {
+    lines.push(`True Stock Tracker — ${portfolioLabel} (${summary.holdingCount} ${summary.holdingCount === 1 ? 'holding' : 'holdings'})`);
+  }
+
+  if (privacyMode === 'tickersOnly') {
+    const picks = summary.rows.map((r) => {
+      const peStr = r.trailingPE !== null ? ` (${r.peBubble.label})` : '';
+      return `• ${r.holding.symbol} — ${r.holding.name}${peStr}`;
+    });
+    lines.push(...picks.slice(0, 12));
+    if (summary.rows.length > 12) {
+      lines.push(`…and ${summary.rows.length - 12} more tickers`);
+    }
+  } else {
+    const valLine = `Market Value: ${formatMoney(summary.totalMarketValue, cur)} ${cur} · Today ${formatSignedPercent(summary.totalDayChangePct)}`;
+    if (privacyMode === 'full' && summary.hasAnyBookCost) {
+      lines.push(`${valLine} · Return ${formatSignedPercent(summary.totalUnrealizedGainLossPct)}`);
+    } else {
+      lines.push(valLine);
+    }
+    const topRows = summary.rows.slice(0, 10);
+    for (const r of topRows) {
+      const pctPart =
+        privacyMode === 'full' && r.unrealizedGainLossPct !== null
+          ? ` (${formatSignedPercent(r.unrealizedGainLossPct)})`
+          : '';
+      lines.push(
+        `• ${r.holding.symbol}: ${formatShares(r.holding.shares)} sh · ${formatPercent(r.weightPct, 1)} weight${pctPart}`
+      );
+    }
+    if (summary.rows.length > 10) {
+      lines.push(`…and ${summary.rows.length - 10} more positions`);
+    }
+  }
+
+  lines.push('');
+  lines.push(`Open interactive live view: ${shareUrl}`);
+  return lines.join('\n');
 }
 
 export function exportPortfolioCsv(summary: PortfolioSummary): string {

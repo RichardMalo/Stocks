@@ -26,6 +26,37 @@ export type ChartStyle = 'line' | 'area' | 'candle';
 
 export type DisplayCurrency = 'USD' | 'CAD';
 
+export type SharePrivacyMode = 'full' | 'noCost' | 'tickersOnly';
+
+/** A single continuously-saved portfolio tab (e.g. Tab 1, 2, 3, 4, 5...) */
+export interface PortfolioTab {
+  id: string;
+  /** Optional custom title (empty string renders clean ordinal number: 1, 2, 3...) */
+  name: string;
+  holdings: PortfolioHolding[];
+  displayCurrency: DisplayCurrency;
+  createdAt: number;
+  updatedAt: number;
+}
+
+/** Multi-tab portfolio workspace persisted privately in localStorage */
+export interface PortfolioWorkspace {
+  version: 1;
+  activeTabId: string;
+  tabs: PortfolioTab[];
+}
+
+/** Decoded shared portfolio or multi-tab workspace loaded from a share link */
+export interface SharedPortfolioPayload {
+  kind: 'single' | 'workspace';
+  privacyMode: SharePrivacyMode;
+  tabs: Array<{
+    name: string;
+    displayCurrency: DisplayCurrency;
+    holdings: PortfolioHolding[];
+  }>;
+}
+
 export interface StockCatalogEntry {
   symbol: string;
   name: string;

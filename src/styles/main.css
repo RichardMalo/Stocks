@@ -1006,6 +1006,501 @@ html[data-theme='dark'] .icon-moon {
   padding: 4px 24px 48px;
 }
 
+/* =========================================================================
+   Continuously Savable Portfolio Tabs Bar (1, 2, 3, 4, 5...) & Shared Banner
+   ========================================================================= */
+
+.portfolio-tabs-bar {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-sm);
+  padding: 9px 13px;
+  margin-bottom: 14px;
+}
+
+.portfolio-tabs-main {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.portfolio-tabs-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex: none;
+}
+
+.portfolio-tabs-eye {
+  font-size: 0.65rem;
+  font-weight: 700;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.autosave-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 7px;
+  border-radius: var(--radius-pill);
+  font-size: 0.64rem;
+  font-weight: 650;
+  color: var(--growth);
+  background: var(--growth-soft);
+  transition: box-shadow 0.2s ease, transform 0.2s ease;
+}
+
+.autosave-pill.is-saving {
+  box-shadow: 0 0 0 2.5px var(--growth-soft);
+}
+
+.autosave-dot {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--growth);
+  flex: none;
+}
+
+.portfolio-tabs-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+}
+
+.ptab-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 34px;
+  height: 30px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  user-select: none;
+  transition: all 0.15s ease;
+}
+
+.ptab-pill:hover:not(.active) {
+  border-color: var(--border-hover);
+  color: var(--text);
+  background: var(--card-subtle);
+}
+
+.ptab-pill.active {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  box-shadow: var(--shadow-sm);
+}
+
+.ptab-num {
+  font-weight: 750;
+  line-height: 1;
+}
+
+.ptab-name {
+  max-width: 112px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.73rem;
+  font-weight: 600;
+  opacity: 0.92;
+}
+
+.ptab-name::before {
+  content: '·';
+  margin-right: 4px;
+  opacity: 0.6;
+}
+
+.ptab-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: var(--radius-pill);
+  font-size: 0.64rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  background: var(--accent-soft);
+  color: var(--muted);
+}
+
+.ptab-pill.active .ptab-count {
+  background: color-mix(in srgb, var(--on-accent) 18%, transparent);
+  color: var(--on-accent);
+}
+
+.ptab-add-btn {
+  width: 30px;
+  height: 30px;
+  flex: none;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-sm);
+  border: 1px dashed var(--border-hover);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 1.05rem;
+  font-weight: 600;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.15s ease;
+}
+
+.ptab-add-btn:hover {
+  border-style: solid;
+  border-color: var(--growth);
+  color: var(--growth);
+  background: var(--growth-soft);
+}
+
+.portfolio-tab-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: auto;
+  flex: none;
+}
+
+.ptab-action-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--card-subtle);
+  color: var(--muted);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  padding: 0;
+  transition: all 0.14s ease;
+}
+
+.ptab-action-btn:hover {
+  border-color: var(--border-hover);
+  color: var(--text);
+  background: var(--card-elevated);
+}
+
+.ptab-action-btn.is-danger:hover {
+  color: var(--error);
+  border-color: var(--error);
+  background: var(--error-soft);
+}
+
+.ptab-share-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--growth) 34%, var(--border));
+  background: var(--growth-soft);
+  color: var(--growth);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.ptab-share-btn:hover {
+  background: var(--growth);
+  color: #ffffff;
+  border-color: var(--growth);
+}
+
+.ptab-inline-bar {
+  margin-top: 9px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ptab-inline-label {
+  font-size: 0.75rem;
+  font-weight: 650;
+  color: var(--text-secondary);
+}
+
+.ptab-inline-bar.is-danger .ptab-inline-label {
+  color: var(--loss);
+}
+
+.ptab-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+.btn-danger-sm {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: var(--radius-sm);
+  border: none;
+  background: var(--loss);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: opacity 0.14s ease;
+}
+
+.btn-danger-sm:hover {
+  opacity: 0.92;
+}
+
+/* Shared Portfolio Preview Banner */
+.shared-banner {
+  margin-bottom: 14px;
+  padding: 13px 16px;
+  border-radius: var(--radius-lg);
+  background: var(--card-elevated);
+  border: 1px solid color-mix(in srgb, var(--growth) 42%, var(--border));
+  box-shadow: var(--shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.shared-banner-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.shared-banner-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.shared-banner-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.shared-badge {
+  font-size: 0.62rem;
+  font-weight: 750;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--growth);
+  color: #ffffff;
+}
+
+.shared-privacy-badge {
+  font-size: 0.62rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.shared-banner-title {
+  font-size: 0.92rem;
+  font-weight: 750;
+  color: var(--text);
+  margin-top: 2px;
+}
+
+.shared-banner-sub {
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.shared-banner-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.shared-preview-tabs {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 9px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.shared-tab-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border);
+  background: var(--input);
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 650;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.shared-tab-chip.active {
+  background: var(--growth);
+  border-color: var(--growth);
+  color: #ffffff;
+}
+
+.shared-tab-chip.active .ptab-count {
+  background: rgba(255, 255, 255, 0.22);
+  color: #ffffff;
+}
+
+/* =========================================================================
+   Atelier Share Portfolio Modal
+   ========================================================================= */
+
+.share-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  background: rgba(9, 11, 16, 0.56);
+  backdrop-filter: blur(5px);
+  display: grid;
+  place-items: center;
+  padding: 16px;
+}
+
+.share-modal {
+  width: min(490px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  border-radius: var(--radius-lg);
+  background: var(--card-elevated);
+  border: 1px solid var(--border-hover);
+  box-shadow: var(--shadow-lg);
+  padding: 20px;
+  animation: popover-in 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.share-modal-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding-bottom: 13px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 15px;
+}
+
+.share-modal-title {
+  margin: 2px 0 0;
+  font-size: 1.02rem;
+  font-weight: 750;
+  letter-spacing: -0.015em;
+  color: var(--text);
+}
+
+.share-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 15px;
+}
+
+.segmented-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
+.seg-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.share-privacy-desc {
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+.share-url-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-url-row input {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.74rem;
+}
+
+.share-copy-btn {
+  height: 34px;
+  padding: 0 14px;
+  flex: none;
+  white-space: nowrap;
+}
+
+.share-copy-btn.is-copied {
+  background: var(--growth);
+  color: #ffffff;
+}
+
+.share-url-meta {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.share-actions-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 9px;
+  padding-top: 4px;
+}
+
+.share-action-grow {
+  flex: 1;
+  min-width: 165px;
+}
+
 .screen-view {
   display: flex;
   flex-direction: column;
@@ -4017,6 +4512,78 @@ html[data-layout='wide'] .btn-layout-wide {
     gap: 12px;
   }
 
+  /* Continuously Savable Portfolio Tabs Bar on Mobile */
+  .portfolio-tabs-bar {
+    padding: 9px 11px;
+    margin-bottom: 10px;
+  }
+
+  .portfolio-tabs-main {
+    gap: 8px 8px;
+  }
+
+  .portfolio-tabs-head {
+    order: 1;
+  }
+
+  .portfolio-tab-actions {
+    order: 2;
+    margin-left: auto;
+    gap: 4px;
+  }
+
+  .portfolio-tabs-strip {
+    order: 3;
+    flex: 1 1 100%;
+    gap: 5px;
+  }
+
+  .ptab-pill {
+    height: 29px;
+    padding: 0 9px;
+    font-size: 0.76rem;
+  }
+
+  .ptab-add-btn {
+    width: 29px;
+    height: 29px;
+  }
+
+  .ptab-share-btn {
+    padding: 0 9px;
+    font-size: 0.72rem;
+  }
+
+  .shared-banner {
+    padding: 12px 13px;
+    margin-bottom: 10px;
+  }
+
+  .shared-banner-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+
+  .share-modal {
+    padding: 16px 15px;
+  }
+
+  .share-modal .seg-btn {
+    font-size: 0.73rem;
+    padding: 0 4px;
+  }
+
+  .share-actions-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .share-action-grow {
+    flex: none;
+    width: 100%;
+    min-width: 0;
+  }
+
   /* Compact Haute-Horlogerie Hero Card */
   .summary-band {
     gap: 10px;
@@ -4429,6 +4996,9 @@ html[data-layout='wide'] .btn-layout-wide {
 
   .header-actions,
   .workspace-bar,
+  .portfolio-tabs-bar,
+  .shared-banner,
+  .share-modal-backdrop,
   .hero-cta-pill,
   .holdings-toolbar,
   .btn-clear-filter,
